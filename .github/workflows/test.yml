@@ -1,0 +1,36 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Only "test (ubuntu-latest, 3.13)" blocks a merge; 3.11 (the local
+      # venv's version) is informational. fail-fast stays off so a failing
+      # informational job cannot cancel the required one.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      # The tests fake every ML step (Demucs, Basic Pitch, ADTOF, madmom), so
+      # CI installs only what the code imports at the top: no torch or TF.
+      - name: Install test dependencies
+        run: pip install librosa pretty-midi pyguitarpro soundfile numpy pytest ruff
+      - name: Lint
+        run: ruff check midicvt.py gp5export.py chordfill.py split_parts.py tests/
+      - name: Run tests
+        run: pytest tests/ -v --tb=short -rs

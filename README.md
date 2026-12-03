@@ -1,0 +1,42 @@
+# midiCVT
+
+Turns a song recording into a Guitar Pro 5 tab for
+[guitarz](https://github.com/xilcmd/guitarz):
+
+song → stems (Demucs) → MIDI per stem (Basic Pitch; ADTOF for drums) →
+clean-up (bleed gate, note-start fix, repeat join, power chords and chord
+names, lead/rhythm split) → beat-grid sheet MIDI (madmom downbeats) →
+`.gp5` (string and fret choice, auto tuning: Standard / Drop D / D#).
+
+## Rights
+
+The music is not ours. Songs given to midiCVT belong to their bands and
+rights holders; midiCVT claims no copyright in the music it processes, and
+its outputs are for **non-commercial academic use only**. No songs, stems or
+outputs are ever committed. See [NOTICE.md](NOTICE.md).
+
+## Use
+
+```bash
+uv sync                                               # needs ffmpeg; ADTOF comes from git
+uv run python midicvt.py "/path/to/song.mp3"          # -> out/<song>/<song>.gp5
+uv run python midicvt.py "/path/to/song.mp3" --gps ~/gps   # also copy into guitarz
+uv run python split_parts.py out/<song> --song "/path/to/song.mp3" --bars 33-50
+uv run python midicvt.py --help                       # every flag
+```
+
+## Develop
+
+```bash
+uv run pytest -q        # fast: every ML step is faked
+uv run ruff check midicvt.py gp5export.py chordfill.py split_parts.py tests/
+```
+
+Conventions (tests first, Google-style docstrings) are in
+[CLAUDE.md](CLAUDE.md). `tools/` holds research scripts that score the
+output against downloaded reference tabs; findings are in
+[tools/FIDELITY.md](tools/FIDELITY.md).
+
+## License
+
+GPL-3.0; see [LICENSE](LICENSE).

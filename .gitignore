@@ -1,0 +1,23 @@
+# Music is never committed: songs, stems and results belong to their
+# rights holders (see NOTICE.md).
+out/
+test_input/
+*.zip
+*.mp3
+*.m4a
+*.wav
+*.flac
+*.gp
+*.gp3
+*.gp4
+*.gp5
+*.gpx
+*.mid
+*:Zone.Identifier
+
+# Python / tools
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

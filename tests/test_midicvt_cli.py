@@ -1,0 +1,281 @@
+"""Tests for the midicvt command's outputs.
+
+The ML steps (Demucs, Basic Pitch, ADTOF) are slow and need models, so
+they are replaced with fakes here. What is tested is the wiring: given
+stems and notes, the command writes the real-time MIDI, the sheet MIDI and
+the Guitar Pro 5 file, and passes the tuning choice on.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import guitarpro as gp
+import numpy as np
+import pretty_midi
+import pytest
+import soundfile as sf
+
+import midicvt
+
+
+@pytest.fixture
+def fake_song(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make a short song file and replace every ML step with a fake.
+
+    Args:
+        tmp_path: pytest's per-test temp folder.
+        monkeypatch: pytest's patch helper.
+
+    Returns:
+        Path of the fake song file.
+    """
+    sr = 22050
+    song = tmp_path / "Fake Song.wav"
+    # A steady tone, not silence: the bleed gate must see a live stem.
+    t = np.arange(sr * 8) / sr
+    sf.write(song, (0.3 * np.sin(2 * np.pi * 110 * t)).astype(np.float32), sr)
+
+    stems = {name: song for name in ("guitar", "bass", "drums")}
+    beats = np.arange(16) * 0.5  # steady 120 BPM
+    monkeypatch.setattr(midicvt, "split_song", lambda *a, **k: stems)
+    monkeypatch.setattr(midicvt, "is_silent", lambda *a, **k: False)
+    monkeypatch.setattr(midicvt, "track_beats", lambda *a, **k: (120.0, beats))
+
+    def pitched(stem: str, wav: Path) -> pretty_midi.Instrument:
+        """Fake Basic Pitch: one note per beat on the beat times."""
+        inst = pretty_midi.Instrument(program=29 if stem == "guitar" else 33, name=stem)
+        pitch = 38 if stem == "guitar" else 40
+        inst.notes = [pretty_midi.Note(90, pitch, t, t + 0.4) for t in beats]
+        return inst
+
+    def drums(wav: Path, work: Path) -> pretty_midi.Instrument:
+        """Fake ADTOF: a kick on every beat."""
+        inst = pretty_midi.Instrument(program=0, is_drum=True, name="drums")
+        inst.notes = [pretty_midi.Note(100, 36, t, t + 0.08) for t in beats]
+        return inst
+
+    monkeypatch.setattr(midicvt, "transcribe_pitched", pitched)
+    monkeypatch.setattr(midicvt, "transcribe_drums_adtof", drums)
+    # No chord model in tests: "no chord" everywhere unless a test says so.
+    monkeypatch.setattr(midicvt, "chord_segments", lambda *a, **k: [])
+    return song
+
+
+def test_cli_writes_midi_sheet_and_gp5(fake_song: Path, tmp_path: Path) -> None:
+    """One run writes all three files, and the .gp5 holds the stems as
+    Guitar, Bass and Drums tracks at the song's tempo."""
+    out = tmp_path / "out"
+    assert midicvt.main([str(fake_song), "-o", str(out)]) == 0
+    assert (out / "Fake Song.mid").is_file()
+    assert (out / "Fake Song_sheet.mid").is_file()
+    song = gp.parse(str(out / "Fake Song.gp5"))
+    assert song.title == "Fake Song"
+    assert song.tempo == 120
+    assert [t.name for t in song.tracks] == ["Bass", "Drums", "Guitar"]
+
+
+def test_cli_auto_tuning_picks_drop_d(fake_song: Path, tmp_path: Path) -> None:
+    """The fake guitar plays low D all the time, so auto tuning writes a
+    Drop D guitar."""
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out)])
+    guitar = gp.parse(str(out / "Fake Song.gp5")).tracks[2]
+    assert guitar.strings[-1].value == 38
+
+
+def test_cli_tuning_flag_forces_standard(fake_song: Path, tmp_path: Path) -> None:
+    """--tuning standard overrides the guess: the guitar stays in E, and
+    the low D notes are moved up an octave instead."""
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--tuning", "standard"])
+    guitar = gp.parse(str(out / "Fake Song.gp5")).tracks[2]
+    assert guitar.strings[-1].value == 40
+
+
+def test_cli_gp5_dir_copies_the_tab(fake_song: Path, tmp_path: Path) -> None:
+    """--gp5-dir also puts the .gp5 in another folder, such as the guitarz
+    collection (~/gps/...), so the song shows up in guitarz at once."""
+    out = tmp_path / "out"
+    gps = tmp_path / "gps" / "DropD"
+    midicvt.main([str(fake_song), "-o", str(out), "--gp5-dir", str(gps)])
+    assert (gps / "Fake Song.gp5").is_file()
+
+
+def test_cli_gps_puts_the_tab_in_its_tuning_folder(fake_song: Path, tmp_path: Path) -> None:
+    """--gps ROOT copies the tab into ROOT/<tuning folder>: the fake guitar
+    plays low D, so it lands in ROOT/DropD."""
+    out = tmp_path / "out"
+    gps = tmp_path / "gps"
+    midicvt.main([str(fake_song), "-o", str(out), "--gps", str(gps)])
+    assert (gps / "DropD" / "Fake Song.gp5").is_file()
+
+
+def test_cli_gps_follows_a_forced_tuning(fake_song: Path, tmp_path: Path) -> None:
+    """With --tuning dsharp, the tab goes to ROOT/D# and is written in D#."""
+    out = tmp_path / "out"
+    gps = tmp_path / "gps"
+    midicvt.main([str(fake_song), "-o", str(out), "--gps", str(gps),
+                  "--tuning", "dsharp"])
+    tab = gps / "D#" / "Fake Song.gp5"
+    assert tab.is_file()
+    assert gp.parse(str(tab)).tracks[2].strings[-1].value == 39
+
+
+def _high_guitar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the fake guitar play a rhythm note plus a high lead note on
+    every beat, so the whole fake song reads as a guitar solo.
+
+    Args:
+        monkeypatch: pytest's patch helper.
+    """
+    fake = midicvt.transcribe_pitched
+
+    def pitched(stem: str, wav: Path) -> pretty_midi.Instrument:
+        """Fake Basic Pitch: the usual notes, plus A#4 on the guitar."""
+        inst = fake(stem, wav)
+        if stem == "guitar":
+            inst.notes += [pretty_midi.Note(90, 70, n.start, n.end) for n in inst.notes]
+        return inst
+
+    monkeypatch.setattr(midicvt, "transcribe_pitched", pitched)
+
+
+def test_cli_splits_lead_guitar_by_default(fake_song: Path, tmp_path: Path,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """The house convention: a run finds lead sections and splits the
+    guitar into Rhythm Guitar and Lead Guitar on its own."""
+    _high_guitar(monkeypatch)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out)])
+    names = [t.name for t in gp.parse(str(out / "Fake Song.gp5")).tracks]
+    assert names == ["Bass", "Drums", "Rhythm Guitar", "Lead Guitar"]
+    stem = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid"))
+    assert [i.name for i in stem.instruments] == ["rhythm guitar", "lead guitar"]
+
+
+def test_cli_no_lead_split_keeps_one_guitar(fake_song: Path, tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """--no-lead-split turns the convention off: one Guitar track."""
+    _high_guitar(monkeypatch)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-lead-split"])
+    names = [t.name for t in gp.parse(str(out / "Fake Song.gp5")).tracks]
+    assert names == ["Bass", "Drums", "Guitar"]
+
+
+def _half_silent_bass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the fake bass a stem that is silent for its first 4 seconds.
+
+    Args:
+        tmp_path: pytest's per-test temp folder.
+        monkeypatch: pytest's patch helper.
+    """
+    sr = 22050
+    t = np.arange(sr * 4) / sr
+    tone = (0.3 * np.sin(2 * np.pi * 55 * t)).astype(np.float32)
+    bass_wav = tmp_path / "bass.wav"
+    sf.write(bass_wav, np.concatenate([np.zeros(sr * 4, dtype=np.float32), tone]), sr)
+    stems = dict(midicvt.split_song())
+    stems["bass"] = bass_wav
+    monkeypatch.setattr(midicvt, "split_song", lambda *a, **k: stems)
+
+
+def test_cli_gates_bleed_by_default(fake_song: Path, tmp_path: Path,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake bass notes fall every half second, but the bass stem is silent
+    for the first 4 s: only the notes on the live half survive."""
+    _half_silent_bass(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out)])
+    bass = pretty_midi.PrettyMIDI(str(out / "midi" / "bass.mid")).instruments[0]
+    assert bass.notes and min(n.start for n in bass.notes) >= 3.9
+
+
+def test_cli_no_gate_keeps_bleed(fake_song: Path, tmp_path: Path,
+                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """--no-gate turns the gate off: every fake bass note stays."""
+    _half_silent_bass(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-gate"])
+    bass = pretty_midi.PrettyMIDI(str(out / "midi" / "bass.mid")).instruments[0]
+    assert len(bass.notes) == 16
+
+
+def test_cli_run_removes_stale_split_backups(fake_song: Path, tmp_path: Path) -> None:
+    """split_parts always starts from its *.orig.* backups. A new midicvt
+    run makes fresh outputs, so older backups would bring back old notes
+    (for example bleed notes from before the gate): the run deletes them."""
+    out = tmp_path / "out"
+    (out / "midi").mkdir(parents=True)
+    stale = [out / "Fake Song.orig.mid", out / "Fake Song_sheet.orig.mid",
+             out / "Fake Song.orig.gp5", out / "midi" / "guitar.orig.mid"]
+    for p in stale:
+        p.write_bytes(b"old")
+    midicvt.main([str(fake_song), "-o", str(out)])
+    assert not any(p.exists() for p in stale)
+
+
+def test_cli_fills_power_chords_by_default(fake_song: Path, tmp_path: Path,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the chord model saying D, the fake guitar's lone low D notes
+    become D power chords (D2-A2-D3) in the guitar MIDI."""
+    monkeypatch.setattr(midicvt, "chord_segments", lambda *a, **k: [(0.0, 99.0, "D:maj")])
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out)])
+    gtr = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
+    first = sorted(n.pitch for n in gtr.notes if n.start == min(m.start for m in gtr.notes))
+    assert first == [38, 45, 50]
+
+
+def test_cli_tuning_comes_from_heard_notes_not_filled_ones(
+        fake_song: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tuning is decided once, from what Basic Pitch heard. Notes the
+    chord fill adds must not count: on Hells Bells a first Drop D guess
+    made the fill write low D power chords, which then "proved" Drop D.
+    Here the guitar plays only A2, and a fake fill adds low D notes; the
+    tab must stay in standard tuning."""
+    def pitched(stem: str, wav: Path) -> pretty_midi.Instrument:
+        """Fake Basic Pitch: A2 on every beat (bass: E2)."""
+        inst = pretty_midi.Instrument(program=29 if stem == "guitar" else 33, name=stem)
+        inst.notes = [pretty_midi.Note(90, 45 if stem == "guitar" else 40, t, t + 0.4)
+                      for t in np.arange(16) * 0.5]
+        return inst
+
+    def fill(inst: pretty_midi.Instrument, segments: list, low: int) -> int:
+        """Fake chord fill: add a low D under every note."""
+        added = [pretty_midi.Note(n.velocity, 38, n.start, n.end) for n in inst.notes]
+        inst.notes += added
+        return len(added)
+
+    import chordfill
+    monkeypatch.setattr(midicvt, "transcribe_pitched", pitched)
+    monkeypatch.setattr(chordfill, "fill_power_chords", fill)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-lead-split"])
+    guitar = next(t for t in gp.parse(str(out / "Fake Song.gp5")).tracks if t.name == "Guitar")
+    assert guitar.strings[-1].value == 40
+
+
+def test_cli_no_chord_fill_keeps_heard_notes(fake_song: Path, tmp_path: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """--no-chord-fill keeps only what Basic Pitch heard."""
+    monkeypatch.setattr(midicvt, "chord_segments", lambda *a, **k: [(0.0, 99.0, "D:maj")])
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-chord-fill"])
+    gtr = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
+    assert {n.pitch for n in gtr.notes} == {38}
+
+
+def test_cli_guitar_starts_are_moved_earlier(fake_song: Path, tmp_path: Path) -> None:
+    """The guitar's note starts are moved GUITAR_EARLY_SEC earlier (Basic
+    Pitch is late on guitar); the bass is not changed."""
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-chord-fill", "--no-lead-split"])
+    gtr = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
+    bass = pretty_midi.PrettyMIDI(str(out / "midi" / "bass.mid")).instruments[0]
+    beat = 2.0  # a fake note starts on every beat (0.5 s apart)
+    g = min(gtr.notes, key=lambda n: abs(n.start - beat))
+    b = min(bass.notes, key=lambda n: abs(n.start - beat))
+    assert abs(g.start - (beat - midicvt.GUITAR_EARLY_SEC)) < 1e-3
+    assert abs(b.start - beat) < 1e-3

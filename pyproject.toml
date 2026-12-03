@@ -1,0 +1,37 @@
+[project]
+name = "midicvt"
+version = "0.1.0"
+description = "Song recording -> stems -> MIDI -> Guitar Pro 5 tab, for guitarz"
+authors = [
+    { name = "Doctor J", email = "xilcmd@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "adtof",
+    "basic-pitch[onnx]>=0.4.0",
+    "demucs>=4.1.0",
+    "librosa>=0.11.0",
+    "pretty-midi>=0.2.11.post0",
+    "pyguitarpro>=0.9",
+    "soundfile>=0.14.0",
+]
+
+[project.scripts]
+midicvt = "midicvt:main"
+
+[build-system]
+requires = ["uv_build>=0.12.23,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+adtof = { git = "https://github.com/MZehren/ADTOF" }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

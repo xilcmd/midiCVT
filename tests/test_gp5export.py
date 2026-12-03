@@ -1,0 +1,430 @@
+"""Tests for gp5export: grid MIDI in, Guitar Pro 5 tab out.
+
+These pin down the four jobs of the exporter: cutting note lengths into
+values Guitar Pro can write, picking a string and fret for every pitch,
+choosing a tuning, and writing a .gp5 file that Guitar Pro (and guitarz,
+through pyguitarpro and alphaTab) reads back with the same notes.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import guitarpro as gp
+import pretty_midi
+import pytest
+
+import gp5export as gx
+
+STEPS_PER_BAR = 16  # 4/4 in sixteenth notes
+
+
+# ---------------------------------------------------------------- durations
+
+@pytest.mark.parametrize("steps", range(1, STEPS_PER_BAR + 1))
+def test_split_steps_sums_to_length_with_valid_values(steps: int) -> None:
+    """Every length from a 1/16 note to a whole bar splits into real
+    Guitar Pro durations (plain or dotted) that add up exactly."""
+    parts = gx.split_steps(steps)
+    assert parts, "a positive length must give at least one duration"
+    total = 0
+    for value, dotted in parts:
+        assert value in (1, 2, 4, 8, 16)
+        base = STEPS_PER_BAR // value
+        total += base + base // 2 if dotted else base
+    assert total == steps
+
+
+def test_split_steps_uses_one_dotted_value_where_it_fits() -> None:
+    """A dotted quarter (6 sixteenths) is one beat, not quarter + eighth,
+    so the tab stays readable."""
+    assert gx.split_steps(6) == [(4, True)]
+    assert gx.split_steps(12) == [(2, True)]
+
+
+# ----------------------------------------------------------------- fingering
+
+def _sounds(tuning: list[int], frets: list[tuple[int, int]]) -> list[int]:
+    """Return the pitches a list of (string, fret) positions plays.
+
+    Args:
+        tuning: open-string MIDI pitches, string 1 (highest) first.
+        frets: (string, fret) pairs, strings 1-based.
+
+    Returns:
+        The sounding MIDI pitches, sorted.
+    """
+    return sorted(tuning[s - 1] + f for s, f in frets)
+
+
+def test_fret_chord_open_low_e_on_standard() -> None:
+    """Low E (MIDI 40) on a standard guitar is the open 6th string."""
+    assert gx.fret_chord([40], gx.TUNINGS["standard"], hand=0) == [(6, 0)]
+
+
+def test_fret_chord_plays_every_pitch_on_its_own_string() -> None:
+    """An E major chord is fingered with one note per string, and the
+    positions sound exactly the requested pitches."""
+    chord = [40, 47, 52, 56, 59, 64]
+    tuning = gx.TUNINGS["standard"]
+    frets = gx.fret_chord(chord, tuning, hand=0)
+    assert len({s for s, _ in frets}) == len(frets)
+    assert _sounds(tuning, frets) == sorted(chord)
+    assert all(0 <= f <= gx.MAX_FRET for _, f in frets)
+
+
+def test_fret_chord_stays_near_the_hand() -> None:
+    """With the hand up at fret 7, A3 (57) is played at fret 7 on the
+    D string, not at fret 2 on the G string far from the hand."""
+    tuning = gx.TUNINGS["standard"]
+    assert gx.fret_chord([57], tuning, hand=7) == [(4, 7)]
+
+
+def test_fret_chord_moves_low_notes_up_an_octave() -> None:
+    """D2 (38) is below a standard guitar's range, so it is played an
+    octave up instead of being lost."""
+    tuning = gx.TUNINGS["standard"]
+    frets = gx.fret_chord([38], tuning, hand=0)
+    assert _sounds(tuning, frets) == [50]
+
+
+def test_fret_chord_drop_d_plays_low_d_open() -> None:
+    """In Drop D the same D2 is the open 6th string."""
+    assert gx.fret_chord([38], gx.TUNINGS["dropd"], hand=0) == [(6, 0)]
+
+
+def test_fret_chord_drops_extra_notes_when_strings_run_out() -> None:
+    """A 5-note cluster on a 4-string bass keeps 4 notes (one per string)
+    instead of failing."""
+    frets = gx.fret_chord([28, 33, 38, 43, 48], gx.TUNINGS["bass"], hand=0)
+    assert len(frets) == 4
+    assert len({s for s, _ in frets}) == 4
+
+
+# -------------------------------------------------------------------- tuning
+
+def test_choose_tuning_standard_without_low_d() -> None:
+    """Guitar notes that never go below E2 give standard tuning."""
+    assert gx.choose_tuning([40, 45, 52, 64] * 10) == "standard"
+
+
+def test_choose_tuning_drop_d_with_low_d_notes() -> None:
+    """A part that keeps hitting D2 / D#2 is in Drop D."""
+    assert gx.choose_tuning([38] * 20 + [45, 50] * 40) == "dropd"
+
+
+def test_choose_tuning_ignores_a_stray_low_note() -> None:
+    """One D2 among hundreds of notes is bleed or a wrong note, not a
+    reason to retune."""
+    assert gx.choose_tuning([38] + [45, 52] * 200) == "standard"
+
+
+def test_choose_tuning_needs_3_percent_low_d() -> None:
+    """Measured on reference tabs: standard-tuned songs still show 1-1.2%
+    D2 notes (octave errors and bass leaking into the guitar stem; Fly by
+    Night, Hells Bells), while a Drop D song shows ~5% (Higher). So 2%
+    stays standard and 4% is Drop D."""
+    assert gx.choose_tuning([38] * 20 + [45] * 980) == "standard"
+    assert gx.choose_tuning([38] * 40 + [45] * 960) == "dropd"
+
+
+# --------------------------------------------------------- round trip to GP5
+
+TEMPO = 120
+SPB = 60.0 / TEMPO
+STEP = SPB / 4
+
+
+def _note(pitch: int, start_step: int, length_steps: int) -> pretty_midi.Note:
+    """Make a MIDI note placed on the sixteenth-note grid.
+
+    Args:
+        pitch: MIDI pitch.
+        start_step: start, in sixteenths from the song start.
+        length_steps: length in sixteenths.
+
+    Returns:
+        The note.
+    """
+    return pretty_midi.Note(100, pitch, start_step * STEP,
+                            (start_step + length_steps) * STEP)
+
+
+def _grid_midi() -> pretty_midi.PrettyMIDI:
+    """Build a 2-bar grid MIDI with guitar, bass and drums tracks.
+
+    The guitar has a quarter, an eighth rest, an eighth, a half note, then
+    a note that crosses the bar line (so it must be tied). Bass plays one
+    whole note per bar. Drums hit kick + hi-hat together on beat 1.
+
+    Returns:
+        The MIDI, named like midicvt's stem tracks.
+    """
+    pm = pretty_midi.PrettyMIDI(initial_tempo=TEMPO)
+    gtr = pretty_midi.Instrument(program=29, name="guitar")
+    gtr.notes = [_note(52, 0, 4), _note(55, 6, 2), _note(57, 8, 4),
+                 _note(59, 12, 8)]
+    bass = pretty_midi.Instrument(program=33, name="bass")
+    bass.notes = [_note(40, 0, 16), _note(45, 16, 16)]
+    drums = pretty_midi.Instrument(program=0, is_drum=True, name="drums")
+    drums.notes = [_note(36, 0, 1), _note(42, 0, 1), _note(38, 4, 1)]
+    pm.instruments = [gtr, bass, drums]
+    return pm
+
+
+@pytest.fixture
+def song(tmp_path: Path) -> gp.Song:
+    """Write the test MIDI to .gp5 and parse the file back.
+
+    Parsing the written file (not the in-memory object) proves the bytes
+    on disk are a valid Guitar Pro 5 file.
+
+    Args:
+        tmp_path: pytest's per-test temp folder.
+
+    Returns:
+        The song as read back from disk.
+    """
+    path = tmp_path / "t.gp5"
+    gx.write_gp5(_grid_midi(), path, title="Test Song")
+    return gp.parse(str(path))
+
+
+def _bar_steps(measure: gp.Measure) -> int:
+    """Total length of voice 1 in a measure, in sixteenths.
+
+    Args:
+        measure: a parsed measure.
+
+    Returns:
+        Sum of beat durations, in sixteenths.
+    """
+    total = 0
+    for beat in measure.voices[0].beats:
+        base = STEPS_PER_BAR // beat.duration.value
+        total += base + base // 2 if beat.duration.isDotted else base
+    return total
+
+
+def test_gp5_has_title_tempo_and_tracks(song: gp.Song) -> None:
+    """The file keeps the title, the tempo and one track per stem, with
+    drums marked as percussion."""
+    assert song.title == "Test Song"
+    assert song.tempo == TEMPO
+    assert [t.name for t in song.tracks] == ["Guitar", "Bass", "Drums"]
+    assert [t.isPercussionTrack for t in song.tracks] == [False, False, True]
+    assert len(song.tracks[1].strings) == 4
+
+
+def test_gp5_every_bar_is_full(song: gp.Song) -> None:
+    """Each bar of each track adds up to exactly 4/4, with rests filling
+    the gaps, so Guitar Pro shows no broken bars."""
+    assert len(song.measureHeaders) == 2
+    for track in song.tracks:
+        for measure in track.measures:
+            assert _bar_steps(measure) == STEPS_PER_BAR
+
+
+def test_gp5_guitar_plays_the_right_pitches(song: gp.Song) -> None:
+    """Reading string tuning + fret back gives the guitar's MIDI pitches
+    in order, with the bar-crossing note continued as a tie."""
+    track = song.tracks[0]
+    played: list[tuple[int, str]] = []
+    for measure in track.measures:
+        for beat in measure.voices[0].beats:
+            for n in beat.notes:
+                played.append((track.strings[n.string - 1].value + n.value,
+                               n.type.name))
+    assert played == [(52, "normal"), (55, "normal"), (57, "normal"),
+                      (59, "normal"), (59, "tie")]
+
+
+def test_gp5_drums_keep_their_midi_keys(song: gp.Song) -> None:
+    """Drum hits store the General MIDI key as the fret, and kick +
+    hi-hat on the same beat sit on different strings."""
+    beats = song.tracks[2].measures[0].voices[0].beats
+    first = beats[0].notes
+    assert sorted(n.value for n in first) == [36, 42]
+    assert len({n.string for n in first}) == 2
+    assert any(n.value == 38 for b in beats for n in b.notes)
+
+
+def test_gp5_tuning_override_is_used(tmp_path: Path) -> None:
+    """Asking for Drop D writes a Drop D guitar track."""
+    path = tmp_path / "d.gp5"
+    gx.write_gp5(_grid_midi(), path, title="D", tuning="dropd")
+    guitar = gp.parse(str(path)).tracks[0]
+    assert [s.value for s in guitar.strings] == gx.TUNINGS["dropd"]
+
+
+# ------------------------------------------------- D# tuning and song tuning
+
+def test_dsharp_tunings_match_the_guitarz_collection() -> None:
+    """The D# tunings are the ones the ~/gps/D# songs use: every string a
+    half step below standard (D# G# C# F# A# D#, bass D# G# C# F#)."""
+    assert gx.TUNINGS["dsharp"] == [63, 58, 54, 49, 44, 39]
+    assert gx.TUNINGS["bass_dsharp"] == [42, 37, 32, 27]
+
+
+def test_choose_tuning_dsharp_with_low_dsharp_notes() -> None:
+    """A guitar part that keeps hitting D#2 (39) is in D# tuning: that
+    note is the open low string there and impossible in standard."""
+    assert gx.choose_tuning([39] * 20 + [46, 51] * 40) == "dsharp"
+
+
+def test_choose_tuning_bass_dsharp() -> None:
+    """The same rule on a 4-string bass, one octave lower (D#1 = 27)."""
+    assert gx.choose_tuning([27] * 10 + [32] * 100, bass=True) == "bass_dsharp"
+
+
+def test_choose_tuning_more_low_d_than_low_dsharp_is_drop_d() -> None:
+    """When both low notes show up, the more common one wins: a Drop D
+    riff with a few D# passing notes stays Drop D."""
+    assert gx.choose_tuning([38] * 30 + [39] * 5 + [45] * 100) == "dropd"
+
+
+def test_fret_chord_dsharp_plays_low_dsharp_open() -> None:
+    """In D# tuning, D#2 is the open 6th string."""
+    assert gx.fret_chord([39], gx.TUNINGS["dsharp"], hand=0) == [(6, 0)]
+
+
+def _two_track_midi(guitar_pitch: int | None, bass_pitch: int) -> pretty_midi.PrettyMIDI:
+    """Build a 1-bar MIDI with an optional guitar and a bass.
+
+    Args:
+        guitar_pitch: pitch the guitar repeats; None for no guitar track.
+        bass_pitch: pitch the bass repeats.
+
+    Returns:
+        The MIDI.
+    """
+    pm = pretty_midi.PrettyMIDI(initial_tempo=TEMPO)
+    if guitar_pitch is not None:
+        g = pretty_midi.Instrument(program=29, name="guitar")
+        g.notes = [_note(guitar_pitch, i, 1) for i in range(16)]
+        pm.instruments.append(g)
+    b = pretty_midi.Instrument(program=33, name="bass")
+    b.notes = [_note(bass_pitch, i * 4, 4) for i in range(4)]
+    pm.instruments.append(b)
+    return pm
+
+
+def test_song_tuning_follows_the_guitar() -> None:
+    """The band tunes together, so the guitar's tuning is the song's,
+    even when the bass alone would not show it."""
+    assert gx.song_tuning(_two_track_midi(38, 33)) == "dropd"
+
+
+def test_song_tuning_uses_the_bass_without_a_guitar() -> None:
+    """With no guitar track, the bass decides (D#1 = 27 -> D#)."""
+    assert gx.song_tuning(_two_track_midi(None, 27)) == "dsharp"
+
+
+def test_song_tuning_forced_value_is_kept() -> None:
+    """A tuning given by the user is used as is."""
+    assert gx.song_tuning(_two_track_midi(38, 33), "standard") == "standard"
+
+
+def test_gp5_bass_follows_the_song_tuning(tmp_path: Path) -> None:
+    """In a Drop D song, the bass track is written in bass Drop D too."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_two_track_midi(38, 33), path, title="S")
+    guitar, bass = gp.parse(str(path)).tracks
+    assert [s.value for s in guitar.strings] == gx.TUNINGS["dropd"]
+    assert [s.value for s in bass.strings] == gx.TUNINGS["bass_dropd"]
+
+
+def test_tuning_folders_match_the_guitarz_collection() -> None:
+    """Folder names are the ones in ~/gps."""
+    assert gx.TUNING_FOLDERS == {"standard": "Standard", "dropd": "DropD",
+                                 "dsharp": "D#"}
+
+
+# --------------------------------------------------------------- rights note
+
+def test_gp5_says_who_owns_the_music(song: gp.Song) -> None:
+    """Every tab carries the rights note inside the file, so it travels
+    with the tab: the music belongs to its original authors, midiCVT
+    claims no copyright in it, and the tab is for non-commercial
+    academic use."""
+    assert "original" in song.copyright and "rights holders" in song.copyright
+    notice = " ".join(song.notice)
+    assert "claims no copyright" in notice
+    assert "non-commercial academic use" in notice
+    assert song.artist == ""
+
+
+# ------------------------------------------------------------ chord names
+
+def _rhythm_lead_midi() -> pretty_midi.PrettyMIDI:
+    """Make a sheet MIDI with a Drop D rhythm and a lead track and chord
+    names D5 (bar 1) and A#5 (bar 1, beat 3) as text events.
+
+    Returns:
+        The MIDI, 120 BPM, so one sixteenth is 0.125 s.
+    """
+    pm = pretty_midi.PrettyMIDI(initial_tempo=120)
+    rhythm = pretty_midi.Instrument(program=29, name="rhythm guitar")
+    for t, pitches in ((0.0, [38, 45, 50]), (1.0, [46, 53, 58]),
+                       (2.0, [38, 45, 50])):
+        rhythm.notes += [pretty_midi.Note(80, p, t, t + 1.0) for p in pitches]
+    lead = pretty_midi.Instrument(program=29, name="lead guitar")
+    lead.notes = [pretty_midi.Note(80, 74, 0.0, 0.5)]
+    pm.instruments = [rhythm, lead]
+    pm.text_events = [pretty_midi.Text("D5", 0.0), pretty_midi.Text("A#5", 1.0)]
+    return pm
+
+
+def _chords(track: gp.Track) -> list[tuple[int, str, list[int]]]:
+    """List a track's chord markers as (bar, name, frets string 1 first).
+
+    Args:
+        track: a parsed track.
+
+    Returns:
+        One entry per beat that carries a chord.
+    """
+    return [(m.number, b.effect.chord.name, list(b.effect.chord.strings[:6]))
+            for m in track.measures for v in m.voices for b in v.beats
+            if b.effect.chord]
+
+
+def test_rhythm_guitar_gets_chord_names(tmp_path: Path) -> None:
+    """Each chord change gets a marker on the Rhythm Guitar track with its
+    name and a Drop D power-chord diagram: D5 is the three open low
+    strings, A#5 is fret 8 on all three; -1 is a string not played."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_rhythm_lead_midi(), path, title="S", tuning="dropd")
+    rhythm, _ = gp.parse(str(path)).tracks
+    assert _chords(rhythm) == [(1, "D5", [-1, -1, -1, 0, 0, 0]),
+                               (1, "A#5", [-1, -1, -1, 8, 8, 8])]
+
+
+def test_lead_guitar_gets_no_chord_names(tmp_path: Path) -> None:
+    """Only the rhythm part is tagged."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_rhythm_lead_midi(), path, title="S", tuning="dropd")
+    _, lead = gp.parse(str(path)).tracks
+    assert _chords(lead) == []
+
+
+def test_power_chord_shape_in_standard() -> None:
+    """In standard tuning a D5 is the A-string shape: fret 5, 7, 7 on
+    strings 5, 4, 3 (D3-A3-D4)."""
+    assert gx.power_chord_frets("D5", gx.TUNINGS["standard"]) == [-1, -1, 7, 7, 5, -1]
+
+
+def test_power_chord_shape_high_root() -> None:
+    """C5 in Drop D: the lowest C is fret 10 on the 6th string."""
+    assert gx.power_chord_frets("C5", gx.TUNINGS["dropd"]) == [-1, -1, -1, 10, 10, 10]
+
+
+def test_chord_marker_is_a_power_chord(tmp_path: Path) -> None:
+    """The marker says what it is: a power chord on its root."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_rhythm_lead_midi(), path, title="S", tuning="dropd")
+    rhythm, _ = gp.parse(str(path)).tracks
+    chord = next(b.effect.chord for m in rhythm.measures for v in m.voices
+                 for b in v.beats if b.effect.chord)
+    assert chord.type == gp.ChordType.power
+    assert chord.root.value == 2
