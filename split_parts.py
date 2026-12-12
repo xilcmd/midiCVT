@@ -313,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
         dest = args.gps.expanduser().resolve() / TUNING_FOLDERS[tuning]
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(gp5, dest / gp5.name)
+        # The beats did not change, so the beat map and stems still fit.
+        midicvt.copy_companion([d / f"{name}.sync.json", d / f"{name}.stems"], dest)
         print(f"copied tab to {dest / gp5.name}")
     return 0
 

@@ -14,8 +14,10 @@ Steps:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -551,6 +553,103 @@ def to_grid(pm: pretty_midi.PrettyMIDI, beats: np.ndarray, tempo: float,
     return out
 
 
+# --------------------------------------------------------------- companion
+
+def beat_times(beats: np.ndarray, count: int) -> list[float]:
+    """Give the real time of every sheet beat, for guitarz to follow.
+
+    The tab runs at one steady tempo, the recording does not. guitarz plays
+    a stem under the tab and keeps it in time by looking up where each
+    sheet beat is in the recording. This is the inverse of
+    :func:`sheet_beat`: sheet beat 4 (bar 2) is the first tracked beat, and
+    before and after the tracked beats the times follow the same edge tempo
+    (median gap of the first or last 8 beats).
+
+    Args:
+        beats: tracked beat times from :func:`track_beats`.
+        count: how many sheet beats to give, from beat 0 (bar 1).
+
+    Returns:
+        ``count`` times in seconds; the first ones can be below 0.
+    """
+    off = int(SHEET_OFFSET_BEATS)
+    first = float(np.median(np.diff(beats[:8])))
+    last = float(np.median(np.diff(beats[-8:])))
+    times = []
+    for j in range(count):
+        i = j - off
+        if i < 0:
+            times.append(float(beats[0] + i * first))
+        elif i < len(beats):
+            times.append(float(beats[i]))
+        else:
+            times.append(float(beats[-1] + (i - len(beats) + 1) * last))
+    return times
+
+
+def encode_mp3(src: Path, dest: Path) -> None:
+    """Encode audio to a 128 kb/s MP3 with ffmpeg.
+
+    Stems are 44.1 kHz WAV files of ~40 MB each; as MP3 they are ~4 MB,
+    small enough to stream to an iPad over Wi-Fi, and every browser plays
+    MP3.
+
+    Args:
+        src: any audio file ffmpeg reads.
+        dest: the MP3 to write (replaced).
+    """
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vn",
+                    "-codec:a", "libmp3lame", "-b:a", "128k", str(dest)], check=True)
+
+
+def write_companion(out: Path, name: str, beats: np.ndarray, tempo: int,
+                    count: int, song: Path, stems: dict[str, Path]) -> list[Path]:
+    """Write what guitarz needs to play the recording under the tab.
+
+    ``<name>.sync.json`` holds the real time of every sheet beat
+    (:func:`beat_times`); ``<name>.stems/`` holds the whole song as
+    ``mix.mp3`` and one MP3 per stem. An MP3 newer than its source is kept,
+    because encoding takes a few seconds a stem and stems rarely change.
+
+    Args:
+        out: the song's output folder.
+        name: the song's file name, without extension.
+        beats: tracked beat times.
+        tempo: the sheet's steady tempo (BPM), as in the .gp5.
+        count: how many sheet beats the tab spans.
+        song: the original song file.
+        stems: stem name -> WAV, only the stems worth playing along with.
+
+    Returns:
+        The two paths written: the JSON file and the stems folder.
+    """
+    sync = out / f"{name}.sync.json"
+    sync.write_text(json.dumps({"version": 1, "tempo": tempo,
+                                "beats": [round(t, 4) for t in beat_times(beats, count)]}))
+    folder = out / f"{name}.stems"
+    folder.mkdir(exist_ok=True)
+    for stem, src in [("mix", song), *sorted(stems.items())]:
+        dest = folder / f"{stem}.mp3"
+        if dest.exists() and dest.stat().st_mtime >= Path(src).stat().st_mtime:
+            continue
+        encode_mp3(src, dest)
+    return [sync, folder]
+
+
+def copy_companion(paths: list[Path], dest: Path) -> None:
+    """Copy the companion files (a file and a folder) into ``dest``.
+
+    Args:
+        paths: what :func:`write_companion` returned.
+        dest: the folder the tab was copied to.
+    """
+    for p in paths:
+        if p.is_dir():
+            shutil.copytree(p, dest / p.name, dirs_exist_ok=True)
+        elif p.is_file():
+            shutil.copy2(p, dest / p.name)
+
+
 # ----------------------------------------------------------------- preview
 
 def render_preview(pm: pretty_midi.PrettyMIDI, path: Path, sr: int = 22050) -> None:
@@ -636,6 +735,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-chord-fill", action="store_true",
                     help="keep only the guitar notes Basic Pitch heard (default: "
                          "complete power chords where it heard only root/fifth)")
+    ap.add_argument("--no-companion", action="store_true",
+                    help="do not write <song>.sync.json and <song>.stems/ "
+                         "(guitarz uses them to play the recording under the tab)")
     ap.add_argument("--no-lead-split", action="store_true",
                     help="keep one guitar track (default: find solos and move "
                          "their C#4-and-up notes to a Lead Guitar track)")
@@ -663,6 +765,7 @@ def main(argv: list[str] | None = None) -> int:
     for old in [*out.glob("*.orig.*"), *midi_dir.glob("*.orig.*")]:
         old.unlink()
 
+    played: dict[str, Path] = {}  # stems worth playing along with in guitarz
     for stem in STEM_NAMES:
         if stem not in stems or (args.only and stem not in args.only):
             continue
@@ -693,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
             # Measured order: snap, join, then this shift (tools/notes_eval.py).
             shift_starts(inst, GUITAR_EARLY_SEC)
         write_single(inst, tempo, midi_dir / f"{stem}.mid")
+        played[stem] = wav
         combined.instruments.append(inst)
         log(f"{stem}: {len(inst.notes)} notes -> midi/{stem}.mid")
 
@@ -753,14 +857,19 @@ def main(argv: list[str] | None = None) -> int:
     sheet.write(str(grid_path))
     log(f"sheet-music copy (on the beat grid): {grid_path}")
 
-    import shutil
-
     from gp5export import write_gp5
 
     how = "auto" if args.tuning == "auto" else "forced"
     log(f"tuning: {TUNING_FOLDERS[tuning]} ({how})")
     gp5_path = write_gp5(sheet, out / f"{song.stem}.gp5", song.stem, tuning)
     log(f"Guitar Pro 5 tab: {gp5_path}")
+    companion: list[Path] = []
+    if not args.no_companion:
+        count = int(np.ceil(sheet.get_end_time() * round(tempo) / 60)) + 8
+        companion = write_companion(out, song.stem, beats, round(tempo), count,
+                                    song, played)
+        log(f"guitarz companion: {companion[0].name}, {companion[1].name}/"
+            f" ({', '.join(['mix', *sorted(played)])})")
     dests = []
     if args.gp5_dir:
         dests.append(args.gp5_dir)
@@ -770,6 +879,7 @@ def main(argv: list[str] | None = None) -> int:
         dest = d.expanduser().resolve()
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(gp5_path, dest / gp5_path.name)
+        copy_companion(companion, dest)
         log(f"copied tab to {dest / gp5_path.name}")
     if args.preview:
         pdir = out / "preview"
