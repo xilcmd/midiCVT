@@ -25,6 +25,11 @@ uv run python split_parts.py out/<song> --song "/path/to/song.mp3" --bars 33-50
 uv run python midicvt.py --help                       # every flag
 ```
 
+Each run also writes a companion for guitarz: `<song>.sync.json` (the real time of
+every beat of the tab) and `<song>.stems/` (the song and its stems as MP3). With
+`--gps` they are copied beside the tab, and guitarz can play a stem in time with
+the tab. `--no-companion` skips them.
+
 ## Develop
 
 ```bash

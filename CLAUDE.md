@@ -57,6 +57,11 @@ Test functions get docstrings stating the behavior they pin down.
   scripts, no tests). Reference songs, results and next steps: `tools/FIDELITY.md`.
 - Guitar starts are moved `GUITAR_EARLY_SEC` (30 ms) earlier after snap + restrike merge
   (measured ~30 ms late vs reference tabs; tools/FIDELITY.md "Timing").
+- guitarz companion (default; `--no-companion` off): `write_companion` writes
+  `<song>.sync.json` (`{"version": 1, "tempo", "beats"}`: real time of every sheet beat,
+  `beat_times` = inverse of `sheet_beat`) and `<song>.stems/{mix,<stem>}.mp3` (ffmpeg via
+  `encode_mp3`, faked in tests; skipped when the MP3 is newer). `--gps`/`--gp5-dir` and
+  `split_parts --gps` copy both beside the .gp5; guitarz reads them.
 - Restrike merge (default; `--no-restrike-merge` off): `merge_restrikes` joins a same-pitch
   note that starts while the note still rings and has no attack in the stem. Runs per stem
   AND after chord fill (a stray fifth inside a held chord becomes a whole chord copy there).
