@@ -8,6 +8,7 @@ the Guitar Pro 5 file, and passes the tuning choice on.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import guitarpro as gp
@@ -59,6 +60,8 @@ def fake_song(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(midicvt, "transcribe_drums_adtof", drums)
     # No chord model in tests: "no chord" everywhere unless a test says so.
     monkeypatch.setattr(midicvt, "chord_segments", lambda *a, **k: [])
+    # No ffmpeg in tests (CI has none): the companion's MP3s are byte copies.
+    monkeypatch.setattr(midicvt, "encode_mp3", lambda src, dest: shutil.copyfile(src, dest))
     return song
 
 

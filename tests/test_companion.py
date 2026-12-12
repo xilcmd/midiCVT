@@ -23,6 +23,9 @@ from test_split_parts import _guitar
 import midicvt
 import split_parts as sp
 
+#: The real encoder, kept before the fake_song fixture swaps in a copy.
+REAL_ENCODE_MP3 = midicvt.encode_mp3
+
 # Real songs drift: these gaps speed up, then slow down.
 GAPS = [0.50, 0.50, 0.48, 0.47, 0.46, 0.46, 0.47, 0.49, 0.50, 0.52, 0.52, 0.51]
 BEATS = np.concatenate([[1.25], 1.25 + np.cumsum(GAPS)])
@@ -155,7 +158,7 @@ def test_encode_mp3_writes_an_mp3(fake_song: Path, tmp_path: Path) -> None:
     """The real encoder turns a WAV into an MP3 file (an ID3 tag or an MPEG
     frame sync at the start)."""
     dest = tmp_path / "x.mp3"
-    midicvt.encode_mp3(fake_song, dest)
+    REAL_ENCODE_MP3(fake_song, dest)
     head = dest.read_bytes()[:3]
     assert head == b"ID3" or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
 
