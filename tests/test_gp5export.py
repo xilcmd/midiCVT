@@ -428,3 +428,66 @@ def test_chord_marker_is_a_power_chord(tmp_path: Path) -> None:
                  for b in v.beats if b.effect.chord)
     assert chord.type == gp.ChordType.power
     assert chord.root.value == 2
+
+
+# ------------------------------------------------------------------ loudness
+
+def _velocities(track: gp.Track) -> list[int]:
+    """Every note velocity of a track, in order (ties included).
+
+    Args:
+        track: a parsed track.
+
+    Returns:
+        The velocities.
+    """
+    return [n.velocity for m in track.measures for v in m.voices
+            for b in v.beats for n in b.notes]
+
+
+def _soft_guitar_midi() -> pretty_midi.PrettyMIDI:
+    """A distorted guitar that Basic Pitch heard softly, a normal bass and
+    drums: the guitar's notes are pp to mp (median p), the bass's mp."""
+    pm = _grid_midi()
+    gtr, bass, drums = pm.instruments
+    for n, vel in zip(gtr.notes, (31, 47, 47, 63)):
+        n.velocity = vel
+    for n in bass.notes:
+        n.velocity = 63
+    for n in drums.notes:
+        n.velocity = 95
+    return pm
+
+
+def test_every_pitched_track_plays_at_a_normal_loudness(tmp_path: Path) -> None:
+    """Basic Pitch hears distorted guitar softly, so its notes come out pp
+    and p while the bass is mp: in guitarz the guitar was then almost
+    silent next to the bass, even at full volume. Each pitched track is
+    leveled so its typical (median) note is mf."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_soft_guitar_midi(), path, title="S")
+    guitar, bass, _ = gp.parse(str(path)).tracks
+    for track in (guitar, bass):
+        vels = sorted(_velocities(track))
+        assert vels[len(vels) // 2] == gx.TRACK_VELOCITY, track.name
+
+
+def test_leveling_keeps_accents(tmp_path: Path) -> None:
+    """Leveling scales a track, it does not flatten it: a note played
+    louder than another stays louder."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_soft_guitar_midi(), path, title="S")
+    vels = _velocities(gp.parse(str(path)).tracks[0])
+    # pp, p, p, mp in the MIDI (the last one tied over the bar line).
+    assert vels[0] < vels[1] == vels[2] < vels[3] == vels[4]
+
+
+def test_leveling_leaves_drums_and_the_midi_alone(tmp_path: Path) -> None:
+    """Drum hits are not leveled (ADTOF gives them one fixed loudness), and
+    the caller's MIDI is not changed: split_parts writes it to disk too."""
+    pm = _soft_guitar_midi()
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(pm, path, title="S")
+    drums = gp.parse(str(path)).tracks[2]
+    assert set(_velocities(drums)) == {95}
+    assert [n.velocity for n in pm.instruments[0].notes] == [31, 47, 47, 63]

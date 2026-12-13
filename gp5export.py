@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import math
+import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +63,9 @@ MAX_FRET = 22
 
 #: Sixteenth notes in one 4/4 bar: the grid size.
 STEPS_PER_BAR = 16
+
+#: Velocity of a pitched track's typical (median) note: mf in Guitar Pro.
+TRACK_VELOCITY = 79
 
 #: Guitar Pro durations, longest first, as (length in sixteenths,
 #: (value, dotted)). ``value`` is the Guitar Pro note value: 1 = whole,
@@ -413,8 +417,29 @@ class Segment:
     tie: bool = False
 
 
+def track_gain(inst: pretty_midi.Instrument) -> float:
+    """How much to scale a track's velocities so its typical note is mf.
+
+    Basic Pitch gives a note a velocity from how sure it is of it, and it
+    is less sure of distorted guitar: a rhythm guitar came out mostly pp
+    and p, almost silent next to an mp bass. Scaling each pitched track so
+    its median note is :data:`TRACK_VELOCITY` evens the tracks out and
+    keeps every accent. Drums keep their velocities (ADTOF gives them one
+    fixed value).
+
+    Args:
+        inst: one MIDI track.
+
+    Returns:
+        The factor; 1.0 for drums and for a track without notes.
+    """
+    if inst.is_drum or not inst.notes:
+        return 1.0
+    return TRACK_VELOCITY / statistics.median(n.velocity for n in inst.notes)
+
+
 def to_segments(inst: pretty_midi.Instrument, step_sec: float,
-                bars: int) -> list[list[Segment]]:
+                bars: int, gain: float = 1.0) -> list[list[Segment]]:
     """Lay one track's notes out as bars of notes and rests.
 
     Notes that start on the same sixteenth form one chord. A chord lasts
@@ -426,6 +451,7 @@ def to_segments(inst: pretty_midi.Instrument, step_sec: float,
         inst: the track, already on the grid (midicvt's sheet MIDI).
         step_sec: length of one sixteenth note in seconds.
         bars: number of bars to fill; the song length.
+        gain: factor for every velocity (see :func:`track_gain`).
 
     Returns:
         One list of segments per bar; each bar adds up to 16 sixteenths.
@@ -449,7 +475,7 @@ def to_segments(inst: pretty_midi.Instrument, step_sec: float,
         end = max(round(n.end / step_sec) for n in notes)
         end = max(start + 1, min(end, nxt, total))
         runs.append((start, end, sorted({n.pitch for n in notes}),
-                     max(n.velocity for n in notes)))
+                     round(gain * max(n.velocity for n in notes))))
         pos = end
     if pos < total:
         runs.append((pos, total, [], 0))
@@ -619,7 +645,7 @@ def midi_to_song(pm: pretty_midi.PrettyMIDI, title: str,
             strings = TUNINGS[tuning]
         _add_track(song, name, strings, inst.program,
                    0 if inst.is_drum else next(channels),
-                   to_segments(inst, step_sec, bars), inst.is_drum,
+                   to_segments(inst, step_sec, bars, track_gain(inst)), inst.is_drum,
                    chords if inst.name.lower() == rhythm else None)
     return song
 
