@@ -37,7 +37,14 @@ import numpy as np
 import pretty_midi
 
 import midicvt
-from gp5export import TUNING_FOLDERS, song_tuning, write_gp5
+from gp5export import (
+    LEAD_ZONE_FRETS,
+    LEAD_ZONE_HELP,
+    TUNING_FOLDERS,
+    lead_zone_arg,
+    song_tuning,
+    write_gp5,
+)
 
 #: House rule: guitar notes from C#4 (MIDI 61) up are lead, in lead bars.
 DEFAULT_MIN_PITCH = 61
@@ -274,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="lowest lead note (default C#4 = MIDI 61)")
     ap.add_argument("--track", default="guitar", help="track to split (default guitar)")
     ap.add_argument("--tuning", choices=("auto", *TUNING_FOLDERS), default="auto")
+    ap.add_argument("--lead-zone", type=lead_zone_arg, default=LEAD_ZONE_FRETS,
+                    metavar="LOW-HIGH|off", help=LEAD_ZONE_HELP)
     ap.add_argument("--gps", type=Path, default=None,
                     help="guitarz collection root: copy the .gp5 into its tuning folder")
     args = ap.parse_args(argv)
@@ -304,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     sheet = midicvt.to_grid(combined, beats, round(float(tempo)))
     sheet.write(str(d / f"{name}_sheet.mid"))
     tuning = song_tuning(sheet, args.tuning)
-    gp5 = write_gp5(sheet, d / f"{name}.gp5", name, tuning)
+    gp5 = write_gp5(sheet, d / f"{name}.gp5", name, tuning, lead_zone=args.lead_zone)
     lead = next(i for i in combined.instruments if i.name == "lead guitar")
     print(f"lead guitar: {len(lead.notes)} notes; tuning {TUNING_FOLDERS[tuning]}")
     print(f"updated: {song_mid.name}, {name}_sheet.mid, {gp5.name}"

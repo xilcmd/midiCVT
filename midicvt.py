@@ -718,6 +718,9 @@ def main(argv: list[str] | None = None) -> int:
                     default="auto",
                     help="guitar/bass tuning in the .gp5 (default: auto; "
                          "dsharp = all strings a half step down)")
+    from gp5export import LEAD_ZONE_FRETS, LEAD_ZONE_HELP, lead_zone_arg
+    ap.add_argument("--lead-zone", type=lead_zone_arg, default=LEAD_ZONE_FRETS,
+                    metavar="LOW-HIGH|off", help=LEAD_ZONE_HELP)
     ap.add_argument("--gps", type=Path, default=None,
                     help="guitarz collection root (e.g. ~/gps): copy the .gp5 "
                          "into its tuning folder (Standard, DropD or D#)")
@@ -861,7 +864,8 @@ def main(argv: list[str] | None = None) -> int:
 
     how = "auto" if args.tuning == "auto" else "forced"
     log(f"tuning: {TUNING_FOLDERS[tuning]} ({how})")
-    gp5_path = write_gp5(sheet, out / f"{song.stem}.gp5", song.stem, tuning)
+    gp5_path = write_gp5(sheet, out / f"{song.stem}.gp5", song.stem, tuning,
+                         lead_zone=args.lead_zone)
     log(f"Guitar Pro 5 tab: {gp5_path}")
     companion: list[Path] = []
     if not args.no_companion:

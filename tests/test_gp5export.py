@@ -491,3 +491,121 @@ def test_leveling_leaves_drums_and_the_midi_alone(tmp_path: Path) -> None:
     drums = gp.parse(str(path)).tracks[2]
     assert set(_velocities(drums)) == {95}
     assert [n.velocity for n in pm.instruments[0].notes] == [31, 47, 47, 63]
+
+
+# ----------------------------------------------------------------- lead zone
+
+#: A solo phrase (A4 B4 C#5 D5 E5) that fits frets 7-15 on the top 3 strings.
+SOLO = [69, 71, 73, 74, 76]
+
+
+def _frets_of(track: gp.Track) -> list[tuple[int, int]]:
+    """(string, fret) of every struck note of a track, in order.
+
+    Args:
+        track: a parsed track.
+
+    Returns:
+        The positions; tied continuations left out.
+    """
+    return [(n.string, n.value) for m in track.measures for v in m.voices
+            for b in v.beats for n in b.notes if n.type != gp.NoteType.tie]
+
+
+def test_lead_zone_pulls_a_stuck_hand_back_to_the_top_strings() -> None:
+    """With the hand left high on the D string (fret 17), today's search
+    keeps the solo there. In the lead zone the same notes go to the G, B
+    and high E strings at frets 7-15, where the user plays solos."""
+    tuning = gx.TUNINGS["standard"]
+    hand = 17.0
+    for pitch in SOLO:
+        (string, fret), = gx.fret_chord([pitch], tuning, hand, zone=gx.LEAD_ZONE_FRETS)
+        assert string in gx.LEAD_ZONE_STRINGS, (pitch, string, fret)
+        assert gx.LEAD_ZONE_FRETS[0] <= fret <= gx.LEAD_ZONE_FRETS[1], (pitch, string, fret)
+        assert tuning[string - 1] + fret == pitch
+        hand = gx.hand_after([(string, fret)], hand)
+
+
+def test_lead_zone_off_keeps_todays_choice() -> None:
+    """Without a zone the search is the old one: the stuck hand stays on
+    the D string for the first note."""
+    tuning = gx.TUNINGS["standard"]
+    assert gx.fret_chord([69], tuning, 17.0) == [(4, 19)]
+    assert gx.fret_chord([69], tuning, 17.0, zone=None) == [(4, 19)]
+
+
+def test_lead_zone_still_plays_notes_below_the_zone() -> None:
+    """E3 is lower than any note on the top 3 strings: it still gets its
+    best place on a lower string, with the right pitch."""
+    tuning = gx.TUNINGS["standard"]
+    (string, fret), = gx.fret_chord([52], tuning, 10.0, zone=gx.LEAD_ZONE_FRETS)
+    assert tuning[string - 1] + fret == 52
+    assert string > 3
+
+
+def _solo_midi() -> pretty_midi.PrettyMIDI:
+    """A rhythm guitar playing a low riff and a lead guitar playing a solo
+    that starts high on the neck (E5 first, so the greedy hand starts high).
+
+    Returns:
+        The MIDI, with tracks named like midicvt's split.
+    """
+    pm = _grid_midi()
+    rhythm = pretty_midi.Instrument(program=29, name="rhythm guitar")
+    rhythm.notes = [_note(p, 2 * i, 2) for i, p in enumerate([40, 43, 45, 47, 50, 52])]
+    lead = pretty_midi.Instrument(program=29, name="lead guitar")
+    lead.notes = [_note(p, 2 * i, 2) for i, p in enumerate([81, *SOLO])]
+    pm.instruments = [rhythm, lead]
+    return pm
+
+
+def test_write_gp5_puts_the_lead_in_the_zone(tmp_path: Path) -> None:
+    """The Lead Guitar track uses the zone by default: every solo note
+    that fits is on G/B/e at frets 7-15."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_solo_midi(), path, title="S", tuning="standard")
+    _, lead = gp.parse(str(path)).tracks
+    for string, fret in _frets_of(lead)[1:]:
+        assert string in gx.LEAD_ZONE_STRINGS and 7 <= fret <= 15, (string, fret)
+
+
+def test_lead_zone_leaves_rhythm_alone_and_can_be_turned_off(tmp_path: Path) -> None:
+    """Rhythm guitar is fretted the same with or without the zone, and
+    lead_zone=None writes the lead the old way."""
+    a, b = tmp_path / "a.gp5", tmp_path / "b.gp5"
+    gx.write_gp5(_solo_midi(), a, title="S", tuning="standard")
+    gx.write_gp5(_solo_midi(), b, title="S", tuning="standard", lead_zone=None)
+    ra, _ = gp.parse(str(a)).tracks
+    rb, lb = gp.parse(str(b)).tracks
+    assert _frets_of(ra) == _frets_of(rb)
+    tuning = gx.TUNINGS["standard"]
+    hand, old = 0.0, []
+    for pitch in [81, *SOLO]:
+        frets = gx.fret_chord([pitch], tuning, hand)
+        hand = gx.hand_after(frets, hand)
+        old += frets
+    assert _frets_of(lb) == old
+
+
+def test_lead_zone_arg_reads_a_fret_range_or_off() -> None:
+    """--lead-zone takes LOW-HIGH frets, or "off" for the old fingering."""
+    import argparse
+    assert gx.lead_zone_arg("7-15") == (7, 15)
+    assert gx.lead_zone_arg("off") is None
+    for bad in ("15-7", "seven", "0-30", "7"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            gx.lead_zone_arg(bad)
+
+
+def test_gp5export_cli_lead_zone_off(tmp_path: Path) -> None:
+    """The gp5export command passes --lead-zone through: "off" writes the
+    lead the old way, the default writes it in the zone."""
+    mid = tmp_path / "s_sheet.mid"
+    _solo_midi().write(str(mid))
+    on, off = tmp_path / "on.gp5", tmp_path / "off.gp5"
+    assert gx.main([str(mid), str(on), "--tuning", "standard"]) == 0
+    assert gx.main([str(mid), str(off), "--tuning", "standard", "--lead-zone", "off"]) == 0
+    lead_on = _frets_of(gp.parse(str(on)).tracks[1])
+    lead_off = _frets_of(gp.parse(str(off)).tracks[1])
+    assert lead_on != lead_off
+    assert all(s in gx.LEAD_ZONE_STRINGS for s, _ in lead_on[1:])

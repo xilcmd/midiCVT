@@ -64,6 +64,14 @@ MAX_FRET = 22
 #: Sixteenth notes in one 4/4 bar: the grid size.
 STEPS_PER_BAR = 16
 
+#: Where the user plays solos: frets 7-15 on the G, B and high E strings
+#: (strings numbered from 1 = highest). The Lead Guitar track prefers it.
+LEAD_ZONE_FRETS = (7, 15)
+LEAD_ZONE_STRINGS = (1, 2, 3)
+#: Cost per fret outside the zone, and per string below the zone's strings.
+ZONE_FRET_COST = 2.0
+ZONE_STRING_COST = 4.0
+
 #: Velocity of a pitched track's typical (median) note: mf in Guitar Pro.
 TRACK_VELOCITY = 79
 
@@ -180,8 +188,36 @@ def _cost(frets: list[int], hand: float) -> float:
     return cost
 
 
-def fret_chord(pitches: list[int], tuning: list[int],
-               hand: float) -> list[tuple[int, int]]:
+def _zone_cost(strings: tuple[int, ...], frets: list[int],
+               zone: tuple[int, int] | None) -> float:
+    """Extra cost for notes outside the lead zone.
+
+    Without it, a solo that climbs on the D string stays there: each next
+    note is closest to the hand on the same string. This pulls notes back
+    to :data:`LEAD_ZONE_STRINGS` at frets ``zone``, where the user plays
+    solos, as long as the stretch and hand-move costs allow it.
+
+    Args:
+        strings: string of each note (1 = highest).
+        frets: fret of each note.
+        zone: (lowest, highest) fret of the zone; None for no zone.
+
+    Returns:
+        The cost; 0 without a zone.
+    """
+    if zone is None:
+        return 0.0
+    low, high = zone
+    top = max(LEAD_ZONE_STRINGS)
+    cost = 0.0
+    for s, f in zip(strings, frets):
+        cost += ZONE_FRET_COST * (max(0, low - f) + max(0, f - high))
+        cost += ZONE_STRING_COST * max(0, s - top)
+    return cost
+
+
+def fret_chord(pitches: list[int], tuning: list[int], hand: float,
+               zone: tuple[int, int] | None = None) -> list[tuple[int, int]]:
     """Choose a string and fret for each note of a chord (or one note).
 
     Every combination of strings is tried (at most 6! = 720 for six
@@ -194,6 +230,7 @@ def fret_chord(pitches: list[int], tuning: list[int],
         pitches: MIDI pitches to play together.
         tuning: open-string pitches, string 1 (highest) first.
         hand: fret the hand is at now; see :func:`hand_after`.
+        zone: lead zone frets (see :func:`_zone_cost`); None for none.
 
     Returns:
         (string, fret) pairs, strings numbered from 1 = highest. Empty if
@@ -214,7 +251,7 @@ def fret_chord(pitches: list[int], tuning: list[int],
             if len(set(strings)) != len(strings):
                 continue
             frets = [p - tuning[s - 1] for p, s in zip(notes, strings)]
-            cost = _cost(frets, hand)
+            cost = _cost(frets, hand) + _zone_cost(strings, frets, zone)
             if best is None or cost < best[0]:
                 best = (cost, list(zip(strings, frets)))
         if best is not None:
@@ -521,7 +558,8 @@ def _new_song(title: str, tempo: int, bars: int) -> gp.Song:
 
 def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
                channel: int, bars: list[list[Segment]], drums: bool,
-               chords: dict[int, str] | None = None) -> None:
+               chords: dict[int, str] | None = None,
+               zone: tuple[int, int] | None = None) -> None:
     """Append one track and write its bars, fingering as it goes.
 
     Each segment becomes one or more beats (see :func:`split_steps`); the
@@ -542,6 +580,8 @@ def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
         drums: True for the percussion track.
         chords: chord names by start step (sixteenths from the song
             start); None or empty for no chord markers.
+        zone: lead zone frets for the fingering (see :func:`_zone_cost`);
+            None for none.
     """
     midi = gp.MidiChannel(
         channel=_DRUM_CHANNEL if drums else channel,
@@ -567,7 +607,7 @@ def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
                     keys = seg.pitches[: len(tuning)]
                     frets = [(i + 1, k) for i, k in enumerate(keys)]
                 else:
-                    frets = fret_chord(seg.pitches, tuning, hand)
+                    frets = fret_chord(seg.pitches, tuning, hand, zone)
                     hand = hand_after(frets, hand)
             for k, (value, dotted) in enumerate(split_steps(seg.steps)):
                 sounding = bool(seg.pitches) and bool(frets)
@@ -597,7 +637,8 @@ def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
 
 
 def midi_to_song(pm: pretty_midi.PrettyMIDI, title: str,
-                 tuning: str = "auto") -> gp.Song:
+                 tuning: str = "auto",
+                 lead_zone: tuple[int, int] | None = LEAD_ZONE_FRETS) -> gp.Song:
     """Build a Guitar Pro song from midicvt's sheet MIDI.
 
     The tempo is taken from the MIDI's first tempo. Each MIDI track becomes
@@ -611,6 +652,8 @@ def midi_to_song(pm: pretty_midi.PrettyMIDI, title: str,
         tuning: "auto" (see :func:`song_tuning`) or one of
             :data:`SONG_TUNINGS`. Applies to every pitched track; the bass
             gets the matching bass tuning.
+        lead_zone: frets of the zone the Lead Guitar track prefers (see
+            :func:`_zone_cost`); None to finger it like the other tracks.
 
     Returns:
         The song, ready for ``guitarpro.write``.
@@ -646,12 +689,43 @@ def midi_to_song(pm: pretty_midi.PrettyMIDI, title: str,
         _add_track(song, name, strings, inst.program,
                    0 if inst.is_drum else next(channels),
                    to_segments(inst, step_sec, bars, track_gain(inst)), inst.is_drum,
-                   chords if inst.name.lower() == rhythm else None)
+                   chords if inst.name.lower() == rhythm else None,
+                   lead_zone if name == "Lead Guitar" else None)
     return song
 
 
+def lead_zone_arg(text: str) -> tuple[int, int] | None:
+    """Read a ``--lead-zone`` value: "LOW-HIGH" frets, or "off".
+
+    Args:
+        text: the command-line value.
+
+    Returns:
+        (low, high), or None for "off".
+
+    Raises:
+        argparse.ArgumentTypeError: for anything else, or a range that is
+            empty or off the neck.
+    """
+    if text.strip().lower() == "off":
+        return None
+    try:
+        low, high = (int(x) for x in text.split("-"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not LOW-HIGH or off: {text!r}") from None
+    if not 0 <= low <= high <= MAX_FRET:
+        raise argparse.ArgumentTypeError(f"frets must be 0 <= LOW <= HIGH <= {MAX_FRET}: {text!r}")
+    return low, high
+
+
+#: Help text shared by every command with --lead-zone.
+LEAD_ZONE_HELP = ("frets where Lead Guitar solos are placed, on the G, B and high E "
+                  "strings (default 7-15); \"off\" fingers the lead like the rhythm")
+
+
 def write_gp5(pm: pretty_midi.PrettyMIDI, path: Path, title: str,
-              tuning: str = "auto") -> Path:
+              tuning: str = "auto",
+              lead_zone: tuple[int, int] | None = LEAD_ZONE_FRETS) -> Path:
     """Write midicvt's sheet MIDI as a Guitar Pro 5 file.
 
     Args:
@@ -659,11 +733,12 @@ def write_gp5(pm: pretty_midi.PrettyMIDI, path: Path, title: str,
         path: the .gp5 file to write.
         title: song title stored in the file.
         tuning: see :func:`midi_to_song`.
+        lead_zone: see :func:`midi_to_song`.
 
     Returns:
         ``path``.
     """
-    song = midi_to_song(pm, title, tuning)
+    song = midi_to_song(pm, title, tuning, lead_zone)
     gp.write(song, str(path), version=(5, 1, 0))
     return path
 
@@ -683,9 +758,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--title", default=None, help="song title")
     ap.add_argument("--tuning", choices=("auto", *SONG_TUNINGS),
                     default="auto")
+    ap.add_argument("--lead-zone", type=lead_zone_arg, default=LEAD_ZONE_FRETS,
+                    metavar="LOW-HIGH|off", help=LEAD_ZONE_HELP)
     args = ap.parse_args(argv)
     title = args.title or args.midi.stem.removesuffix("_sheet")
-    write_gp5(pretty_midi.PrettyMIDI(str(args.midi)), args.gp5, title, args.tuning)
+    write_gp5(pretty_midi.PrettyMIDI(str(args.midi)), args.gp5, title, args.tuning,
+              lead_zone=args.lead_zone)
     print(f"wrote {args.gp5}")
     return 0
 

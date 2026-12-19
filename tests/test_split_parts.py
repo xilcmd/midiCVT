@@ -282,3 +282,18 @@ def test_main_resplits_a_song_that_was_auto_split(out_dir: Path) -> None:
     assert [i.name for i in pm.instruments] == ["rhythm guitar", "lead guitar"]
     assert sorted(midicvt.sheet_bar(n.start, BEATS) for n in pm.instruments[1].notes) == [5]
     assert len(pm.instruments[0].notes) + len(pm.instruments[1].notes) == 8
+
+
+def test_main_lead_zone_flag_reaches_the_tab(out_dir: Path, monkeypatch) -> None:
+    """split_parts passes --lead-zone to the tab writer too."""
+    seen = []
+    real = sp.write_gp5
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("lead_zone", "unset"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sp, "write_gp5", spy)
+    _run(out_dir)
+    _run(out_dir, "--lead-zone", "off")
+    assert seen == [sp.LEAD_ZONE_FRETS, None]
