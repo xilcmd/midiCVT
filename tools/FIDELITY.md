@@ -190,3 +190,31 @@ Tried (tools/notes_eval.py, 7 songs, with the 30 ms shift):
 - move a lone note an octave toward the median of its neighbours (0.5-2 s,
   7-12 semitones): always worse (F1 0.457-0.476).
 Conclusion: octave errors are ambiguous for simple rules; leave them.
+
+## Lead fingering zone (2026-12-19)
+
+User: solos sat at frets 15-19 on the A and D strings; they play solos at
+frets 7-15 on G/B/e. Cause: `fret_chord` is greedy (stays near the last note)
+with no string or zone preference, so a run that climbs on the D string stays
+there. Fix: `_zone_cost` for the Lead Guitar track only (2.0 per fret outside
+7-15, 4.0 per string below G), `--lead-zone LOW-HIGH|off`.
+
+tools/position_eval.py re-frets the reference tabs' own lead notes (pitches
+from the tab, so fingering only) and compares strings with the player's:
+
+| Song | notes | same string off -> on | players in zone |
+|---|---|---|---|
+| Fly by Night | 128 | 37.5% -> 87.5% | 77% |
+| Hells Bells | 1299 | 58.9% -> 46.0% | 20% (Angus plays low) |
+| Limelight | 71 | 69.0% -> 84.5% | 47% |
+| The Ocean | 516 | 42.6% -> 61.4% | 56% |
+| The Wanton Song | 111 | 23.4% -> 24.3% | 19% |
+| La Grange | 439 | 27.1% -> 89.1% | 58% |
+| TOTAL | 2564 | 47.9% -> 58.7% | 37% |
+
+Weights tried: fret cost 0.25-2, string cost 0.5-4, zones 7-15 / 5-15 / 5-17;
+2.0/4.0/7-15 has the best song average and the most notes in the zone
+(note-weighted best was 1.0/4.0 at 62.1%, but 51% on La Grange). User's songs,
+lead notes in the zone off -> on: Weatherman 31% -> 83%, Till We Say Goodbye
+33% -> 80%, Silent Night 18% -> 79%; high on A/D/E (fret 12+) 52% -> 4% on
+Silent Night. Phrase-wide (non-greedy) search was not needed.

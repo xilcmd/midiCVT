@@ -30,6 +30,12 @@ every beat of the tab) and `<song>.stems/` (the song and its stems as MP3). With
 `--gps` they are copied beside the tab, and guitarz can play a stem in time with
 the tab. `--no-companion` skips them.
 
+Lead Guitar solos are fingered in a home zone: frets 7-15 on the G, B and high E
+strings, leaving it only when a note does not fit. `--lead-zone 5-12` moves the
+zone; `--lead-zone off` fingers the lead like the rhythm. The same flag works on
+`split_parts.py` and `gp5export.py` (rebuild a tab from `out/<song>/<song>_sheet.mid`
+without running the song again).
+
 ## Develop
 
 ```bash

@@ -282,3 +282,21 @@ def test_cli_guitar_starts_are_moved_earlier(fake_song: Path, tmp_path: Path) ->
     b = min(bass.notes, key=lambda n: abs(n.start - beat))
     assert abs(g.start - (beat - midicvt.GUITAR_EARLY_SEC)) < 1e-3
     assert abs(b.start - beat) < 1e-3
+
+
+def test_cli_lead_zone_flag_reaches_the_tab(fake_song: Path, tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """--lead-zone goes to the tab writer: the default zone, a range, or
+    "off" (None)."""
+    import gp5export
+    seen = []
+    real = gp5export.write_gp5
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("lead_zone", args[4] if len(args) > 4 else "unset"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gp5export, "write_gp5", spy)
+    for extra in ([], ["--lead-zone", "5-12"], ["--lead-zone", "off"]):
+        midicvt.main([str(fake_song), "-o", str(tmp_path / "out"), "--no-companion", *extra])
+    assert seen == [gp5export.LEAD_ZONE_FRETS, (5, 12), None]
