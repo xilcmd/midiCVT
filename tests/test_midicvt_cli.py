@@ -300,3 +300,38 @@ def test_cli_lead_zone_flag_reaches_the_tab(fake_song: Path, tmp_path: Path,
     for extra in ([], ["--lead-zone", "5-12"], ["--lead-zone", "off"]):
         midicvt.main([str(fake_song), "-o", str(tmp_path / "out"), "--no-companion", *extra])
     assert seen == [gp5export.LEAD_ZONE_FRETS, (5, 12), None]
+
+
+def test_cli_guitar_notes_dettato_skips_basic_pitch_fixes(
+        fake_song: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--guitar-notes dettato writes dettato's guitar notes as they are: the
+    onset snap, restrike merge and early shift were measured to make them
+    worse (tools/FIDELITY.md). The bass still comes from Basic Pitch."""
+    beats = np.arange(16) * 0.5
+    seen = []
+
+    def det(stem: str, wav: Path) -> pretty_midi.Instrument:
+        seen.append(stem)
+        inst = pretty_midi.Instrument(program=29, name=stem)
+        # Two touching same-pitch notes: the restrike merge would join them.
+        inst.notes = [pretty_midi.Note(90, 52, t, t + 0.5) for t in beats]
+        return inst
+
+    monkeypatch.setattr(midicvt, "transcribe_dettato", det)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-chord-fill", "--no-lead-split",
+                  "--guitar-notes", "dettato"])
+    assert seen == ["guitar"]
+    gtr = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
+    assert sorted(round(n.start, 3) for n in gtr.notes) == [round(t, 3) for t in beats]
+    bass = pretty_midi.PrettyMIDI(str(out / "midi" / "bass.mid")).instruments[0]
+    assert {n.pitch for n in bass.notes} == {40}
+
+
+def test_cli_guitar_notes_defaults_to_basic_pitch(
+        fake_song: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a, **k):
+        raise AssertionError("dettato must not run by default")
+
+    monkeypatch.setattr(midicvt, "transcribe_dettato", boom)
+    midicvt.main([str(fake_song), "-o", str(tmp_path / "out"), "--no-lead-split"])

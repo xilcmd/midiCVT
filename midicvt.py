@@ -360,6 +360,57 @@ def transcribe_pitched(stem: str, wav: Path) -> pretty_midi.Instrument:
     return inst
 
 
+_DETTATO = None  # the dettato model, loaded once per run
+
+
+def dettato_notes(tracks, stem: str) -> pretty_midi.Instrument:
+    """One stem's notes from dettato's tracks.
+
+    On a separated stem dettato's instrument names are only rough: guitar
+    notes also land in "piano", "sax" and "synth bass" tracks (Weatherman's
+    Drop D low Ds all went to synth bass; Demucs already took the real bass
+    out). So every pitched track counts, and notes outside the stem's range
+    are dropped.
+
+    Args:
+        tracks: dettato tracks (``name``, ``program``, ``is_drum`` and
+            ``notes`` rows of start s, end s, MIDI pitch, velocity).
+        stem: which stem's settings (range, program) to use.
+
+    Returns:
+        The notes, sorted by start, as one instrument named after the stem.
+    """
+    s = PITCHED[stem]
+    # Rounded as Basic Pitch does, so 75 Hz keeps Drop D's low D2 (73 Hz):
+    # the auto tuning counts those.
+    lo = round(float(librosa.hz_to_midi(s.min_hz))) if s.min_hz else 0
+    hi = round(float(librosa.hz_to_midi(s.max_hz))) if s.max_hz else 127
+    inst = pretty_midi.Instrument(program=s.program, name=stem)
+    for tr in tracks:
+        if tr.is_drum:
+            continue
+        for start, end, pitch, vel in tr.notes:
+            if lo <= pitch <= hi:
+                inst.notes.append(pretty_midi.Note(int(min(max(vel, 1), 127)), int(pitch),
+                                                   float(start), float(end)))
+    inst.notes.sort(key=lambda n: (n.start, n.pitch))
+    return inst
+
+
+def transcribe_dettato(stem: str, wav: Path) -> pretty_midi.Instrument:
+    """Transcribe a stem with dettato (GPU if there is one).
+
+    Measured on the reference tabs' guitar (tools/FIDELITY.md): right
+    56% vs 47% and found 65% vs 48% for Basic Pitch.
+    """
+    global _DETTATO
+    from dettato import Dettato
+
+    if _DETTATO is None:
+        _DETTATO = Dettato.from_pretrained()
+    return dettato_notes(_DETTATO.transcribe(str(wav)).tracks, stem)
+
+
 # --------------------------------------------------------------- drum stem
 
 def _band_onsets(S: np.ndarray, freqs: np.ndarray, lo: float, hi: float,
@@ -726,6 +777,10 @@ def main(argv: list[str] | None = None) -> int:
                          "into its tuning folder (Standard, DropD or D#)")
     ap.add_argument("--gp5-dir", type=Path, default=None,
                     help="also copy the .gp5 here, e.g. ~/gps/DropD for guitarz")
+    ap.add_argument("--guitar-notes", choices=("basic-pitch", "dettato"),
+                    default="basic-pitch",
+                    help="note finder for the guitar stem (default: basic-pitch; "
+                         "dettato finds more right notes and needs a GPU to be fast)")
     ap.add_argument("--no-gate", action="store_true",
                     help="keep notes found where a stem is near silent "
                          "(default: drop them as Demucs bleed)")
@@ -780,8 +835,13 @@ def main(argv: list[str] | None = None) -> int:
         if stem == "drums":
             inst = (transcribe_drums_adtof(wav, out) if args.drums == "adtof"
                     else transcribe_drums_bands(wav))
+        elif stem == "guitar" and args.guitar_notes == "dettato":
+            inst = transcribe_dettato(stem, wav)
         else:
             inst = transcribe_pitched(stem, wav)
+        # dettato's own clean-up places its notes: snap, join and shift
+        # made them worse (tools/FIDELITY.md), so only the gate runs.
+        bp_fixes = stem != "drums" and not (stem == "guitar" and args.guitar_notes == "dettato")
         if not args.no_gate:
             dropped = gate_notes(inst, wav)
             if dropped:
@@ -789,13 +849,13 @@ def main(argv: list[str] | None = None) -> int:
             if not inst.notes:
                 log(f"{stem}: only bleed, skipped")
                 continue
-        if stem != "drums" and not args.no_onset_snap:
+        if bp_fixes and not args.no_onset_snap:
             moved = snap_onsets(inst, wav)
             log(f"{stem}: moved {moved} late note starts to their attacks")
-        if stem != "drums" and not args.no_restrike_merge:
+        if bp_fixes and not args.no_restrike_merge:
             joined = merge_restrikes(inst, wav)
             log(f"{stem}: joined {joined} false repeats into held notes")
-        if stem == "guitar" and not args.no_onset_snap:
+        if stem == "guitar" and bp_fixes and not args.no_onset_snap:
             # Measured order: snap, join, then this shift (tools/notes_eval.py).
             shift_starts(inst, GUITAR_EARLY_SEC)
         write_single(inst, tempo, midi_dir / f"{stem}.mid")

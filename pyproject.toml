@@ -10,10 +10,12 @@ dependencies = [
     "adtof",
     "basic-pitch[onnx]>=0.4.0",
     "demucs>=4.1.0",
+    "dettato>=2.0.1",
     "librosa>=0.11.0",
     "pretty-midi>=0.2.11.post0",
     "pyguitarpro>=0.9",
     "soundfile>=0.14.0",
+    "torch>=2.6 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
 ]
 
 [project.scripts]
