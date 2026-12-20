@@ -1,6 +1,7 @@
 # midiCVT — project conventions
 
-Song in → stems (Demucs) → MIDI per stem (Basic Pitch, ADTOF drums) →
+Song in → stems (Demucs) → MIDI per stem (dettato for guitar, Basic Pitch for the
+other pitched stems, ADTOF drums) →
 beat-grid sheet MIDI → Guitar Pro 5 tab for guitarz (`~/src/python/guitarz`).
 
 ## Rights
@@ -80,6 +81,10 @@ Test functions get docstrings stating the behavior they pin down.
 
 - TensorFlow's GPU JIT fails on this machine: Basic Pitch uses its ONNX
   model, and ADTOF runs in a subprocess with `CUDA_VISIBLE_DEVICES=-1`.
+- dettato (guitar notes) runs on PyTorch CUDA in bf16 and needs torch >= 2.6
+  (older torch: "_thnn_fused_gru_cell_cuda not implemented for BFloat16").
+  It routes low guitar notes to "synth bass" on a guitar stem: keep every
+  pitched track (`midicvt.dettato_notes`), or Drop D is lost.
 - ADTOF is installed from git (not on PyPI). It merges crash + ride (49) and
   all toms (47).
 - ~/gps holds mostly Guitar Pro 7/8 `.gp` files (zip + Content/score.gpif);
