@@ -343,3 +343,24 @@ def test_cli_guitar_notes_basic_pitch_still_works(
     monkeypatch.setattr(midicvt, "transcribe_dettato", boom)
     midicvt.main([str(fake_song), "-o", str(tmp_path / "out"), "--no-lead-split",
                   "--guitar-notes", "basic-pitch"])
+
+
+def test_cli_dettato_tuning_comes_from_basic_pitch(
+        fake_song: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With dettato writing the guitar notes, the tuning is still decided
+    from Basic Pitch's guitar notes: the 3% low-note rule was measured on
+    them, and dettato's low notes moved 6 of 24 songs to another tuning
+    (Till We Say Goodbye to D#). Here Basic Pitch hears low D (the fixture)
+    and dettato hears only A2: the tab is Drop D."""
+    def det(stem: str, wav: Path) -> pretty_midi.Instrument:
+        inst = pretty_midi.Instrument(program=29, name=stem)
+        inst.notes = [pretty_midi.Note(90, 45, t, t + 0.4) for t in np.arange(16) * 0.5]
+        return inst
+
+    monkeypatch.setattr(midicvt, "transcribe_dettato", det)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-lead-split", "--no-chord-fill"])
+    guitar = next(t for t in gp.parse(str(out / "Fake Song.gp5")).tracks if t.name == "Guitar")
+    assert guitar.strings[-1].value == 38
+    tab = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
+    assert {n.pitch for n in tab.notes} == {45}

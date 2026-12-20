@@ -824,6 +824,10 @@ def main(argv: list[str] | None = None) -> int:
         old.unlink()
 
     played: dict[str, Path] = {}  # stems worth playing along with in guitarz
+    # With dettato on the guitar, Basic Pitch's guitar notes still decide
+    # the tuning: the low-note rule was measured on them, and dettato's low
+    # notes moved 6 of 24 songs to another tuning (tools/FIDELITY.md).
+    tuning_guitar: pretty_midi.Instrument | None = None
     for stem in STEM_NAMES:
         if stem not in stems or (args.only and stem not in args.only):
             continue
@@ -837,6 +841,10 @@ def main(argv: list[str] | None = None) -> int:
                     else transcribe_drums_bands(wav))
         elif stem == "guitar" and args.guitar_notes == "dettato":
             inst = transcribe_dettato(stem, wav)
+            if args.tuning == "auto":
+                tuning_guitar = transcribe_pitched(stem, wav)
+                if not args.no_gate:
+                    gate_notes(tuning_guitar, wav)
         else:
             inst = transcribe_pitched(stem, wav)
         # dettato's own clean-up places its notes: snap, join and shift
@@ -885,7 +893,12 @@ def main(argv: list[str] | None = None) -> int:
     # Decide the tuning once, from the notes Basic Pitch heard. Counting
     # after the chord fill is circular: a Drop D guess makes the fill write
     # low D power chords, which then "prove" Drop D (Hells Bells).
-    tuning = song_tuning(combined, args.tuning)
+    if tuning_guitar is not None and tuning_guitar.notes:
+        heard = pretty_midi.PrettyMIDI(initial_tempo=tempo)
+        heard.instruments = [tuning_guitar]
+        tuning = song_tuning(heard, args.tuning)
+    else:
+        tuning = song_tuning(combined, args.tuning)
 
     rhythm_name = next((i.name for i in combined.instruments
                         if i.name in ("rhythm guitar", "guitar")), None)

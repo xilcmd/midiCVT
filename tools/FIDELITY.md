@@ -253,3 +253,14 @@ instrument, about 3 weeks old) on the same Demucs guitar stems, scored with
 - Shipped as `--guitar-notes dettato`, the default after the user's
   listening check on Weatherman ("much higher quality -- definitely
   better"). `--guitar-notes basic-pitch` keeps the old way.
+
+### Tuning with dettato (2026-12-20)
+
+The first full rebuild with dettato notes moved 6 of 24 songs to another
+tuning folder (Till We Say Goodbye Standard -> D#; Mercury in Retrograde,
+Heavy, The Longer Now Standard -> Drop D; The Sound of Silence, Max Q
+Drop D -> Standard). The 3% low-note rule was measured on Basic Pitch notes
+(it got all 9 reference songs right), and dettato hears low notes
+differently. Fix: with dettato on the guitar, Basic Pitch still transcribes
+the guitar (about 20 s) only to decide the tuning; the tab keeps dettato's
+notes.
