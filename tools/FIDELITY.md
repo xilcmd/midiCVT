@@ -218,3 +218,38 @@ Weights tried: fret cost 0.25-2, string cost 0.5-4, zones 7-15 / 5-15 / 5-17;
 lead notes in the zone off -> on: Weatherman 31% -> 83%, Till We Say Goodbye
 33% -> 80%, Silent Night 18% -> 79%; high on A/D/E (fret 12+) 52% -> 4% on
 Silent Night. Phrase-wide (non-greedy) search was not needed.
+
+## dettato as the guitar note finder (2026-12-19)
+
+[dettato](https://github.com/kobimusic/dettato) 2.0.1 (Apache-2.0, multi-
+instrument, about 3 weeks old) on the same Demucs guitar stems, scored with
+`tools/notes_eval.py`'s `score()` on the 7 aligned reference songs
+(right / found):
+
+| Song | Basic Pitch (today) | dettato |
+|---|---|---|
+| Fly by Night | 49% / 68% | 52% / 87% |
+| Hells Bells | 47% / 45% | 55% / 52% |
+| Freewill | 43% / 44% | 46% / 66% |
+| Limelight | 45% / 51% | 56% / 75% |
+| Red Sector A | 34% / 38% | 50% / 44% |
+| The Wanton Song | 49% / 40% | 61% / 55% |
+| La Grange | 63% / 51% | 76% / 77% |
+| mean | 47.2% / 48.0% (F1 0.476) | 56.4% / 65.3% (F1 0.605) |
+
+- Track choice: on a guitar stem dettato spreads guitar notes over
+  "electric guitar", "piano", "sax", "synth bass" tracks. Guitar-program
+  tracks only: 53.5% / 50.1% (Fly by Night mostly went to "electric piano").
+  All pitched tracks (drums out) is best; leaving bass programs out scores
+  the same but loses Drop D low Ds (Weatherman: 275 D2 in "synth bass", 10 in
+  "electric guitar"; auto tuning then said Standard).
+- Clean-up steps on dettato notes (gate / snap / merge / 30 ms shift): gate
+  no effect; snap -0.5 point; merge right +2 but found -7 (F1 0.585);
+  shift -0.1. Shipped: gate only.
+- Out-of-key filter (Basic Pitch notes, Krumhansl-style best scale): only ~5%
+  of notes are out of key; best F1 0.4797 vs 0.4760. Not shipped.
+- Needs torch >= 2.6 (bf16 GRU on CUDA); torch went 2.2.2 -> 2.16 on Linux
+  (Intel Mac keeps demucs' <2.3 pin). Demucs checked after the upgrade.
+- Shipped as `--guitar-notes dettato`, the default after the user's
+  listening check on Weatherman ("much higher quality -- definitely
+  better"). `--guitar-notes basic-pitch` keeps the old way.
