@@ -250,5 +250,6 @@ instrument, about 3 weeks old) on the same Demucs guitar stems, scored with
   of notes are out of key; best F1 0.4797 vs 0.4760. Not shipped.
 - Needs torch >= 2.6 (bf16 GRU on CUDA); torch went 2.2.2 -> 2.16 on Linux
   (Intel Mac keeps demucs' <2.3 pin). Demucs checked after the upgrade.
-- Shipped as `--guitar-notes dettato` (default still basic-pitch until the
-  user's listening check).
+- Shipped as `--guitar-notes dettato`, the default after the user's
+  listening check on Weatherman ("much higher quality -- definitely
+  better"). `--guitar-notes basic-pitch` keeps the old way.

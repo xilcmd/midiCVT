@@ -778,9 +778,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gp5-dir", type=Path, default=None,
                     help="also copy the .gp5 here, e.g. ~/gps/DropD for guitarz")
     ap.add_argument("--guitar-notes", choices=("basic-pitch", "dettato"),
-                    default="basic-pitch",
-                    help="note finder for the guitar stem (default: basic-pitch; "
-                         "dettato finds more right notes and needs a GPU to be fast)")
+                    default="dettato",
+                    help="note finder for the guitar stem (default: dettato, which "
+                         "finds more right notes and needs a GPU to be fast)")
     ap.add_argument("--no-gate", action="store_true",
                     help="keep notes found where a stem is near silent "
                          "(default: drop them as Demucs bleed)")

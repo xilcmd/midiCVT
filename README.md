@@ -3,7 +3,7 @@
 Turns a song recording into a Guitar Pro 5 tab for
 [guitarz](https://github.com/xilcmd/guitarz):
 
-song → stems (Demucs) → MIDI per stem (Basic Pitch; ADTOF for drums) →
+song → stems (Demucs) → MIDI per stem (dettato for guitar, Basic Pitch for the rest; ADTOF for drums) →
 clean-up (bleed gate, note-start fix, repeat join, power chords and chord
 names, lead/rhythm split) → beat-grid sheet MIDI (madmom downbeats) →
 `.gp5` (string and fret choice, auto tuning: Standard / Drop D / D#).
@@ -36,8 +36,8 @@ zone; `--lead-zone off` fingers the lead like the rhythm. The same flag works on
 `split_parts.py` and `gp5export.py` (rebuild a tab from `out/<song>/<song>_sheet.mid`
 without running the song again).
 
-`--guitar-notes dettato` finds the guitar notes with
-[dettato](https://github.com/kobimusic/dettato) instead of Basic Pitch. On the
+The guitar notes come from [dettato](https://github.com/kobimusic/dettato)
+(`--guitar-notes basic-pitch` for the old way). On the
 reference tabs it writes more right notes (56% vs 47%) and finds more of the tab's
 notes (65% vs 48%); see `tools/FIDELITY.md`. It needs a GPU to be fast (about 30 s
 per song on an RTX 3050). Its notes skip the onset snap, restrike merge and early

@@ -57,6 +57,8 @@ def fake_song(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return inst
 
     monkeypatch.setattr(midicvt, "transcribe_pitched", pitched)
+    # The guitar's default note finder (dettato) gets the same fake notes.
+    monkeypatch.setattr(midicvt, "transcribe_dettato", pitched)
     monkeypatch.setattr(midicvt, "transcribe_drums_adtof", drums)
     # No chord model in tests: "no chord" everywhere unless a test says so.
     monkeypatch.setattr(midicvt, "chord_segments", lambda *a, **k: [])
@@ -142,6 +144,7 @@ def _high_guitar(monkeypatch: pytest.MonkeyPatch) -> None:
         return inst
 
     monkeypatch.setattr(midicvt, "transcribe_pitched", pitched)
+    monkeypatch.setattr(midicvt, "transcribe_dettato", pitched)
 
 
 def test_cli_splits_lead_guitar_by_default(fake_song: Path, tmp_path: Path,
@@ -253,6 +256,7 @@ def test_cli_tuning_comes_from_heard_notes_not_filled_ones(
 
     import chordfill
     monkeypatch.setattr(midicvt, "transcribe_pitched", pitched)
+    monkeypatch.setattr(midicvt, "transcribe_dettato", pitched)
     monkeypatch.setattr(chordfill, "fill_power_chords", fill)
     out = tmp_path / "out"
     midicvt.main([str(fake_song), "-o", str(out), "--no-lead-split"])
@@ -271,10 +275,12 @@ def test_cli_no_chord_fill_keeps_heard_notes(fake_song: Path, tmp_path: Path,
 
 
 def test_cli_guitar_starts_are_moved_earlier(fake_song: Path, tmp_path: Path) -> None:
-    """The guitar's note starts are moved GUITAR_EARLY_SEC earlier (Basic
-    Pitch is late on guitar); the bass is not changed."""
+    """With Basic Pitch on the guitar, its note starts are moved
+    GUITAR_EARLY_SEC earlier (Basic Pitch is late on guitar); the bass is
+    not changed."""
     out = tmp_path / "out"
-    midicvt.main([str(fake_song), "-o", str(out), "--no-chord-fill", "--no-lead-split"])
+    midicvt.main([str(fake_song), "-o", str(out), "--no-chord-fill", "--no-lead-split",
+                  "--guitar-notes", "basic-pitch"])
     gtr = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
     bass = pretty_midi.PrettyMIDI(str(out / "midi" / "bass.mid")).instruments[0]
     beat = 2.0  # a fake note starts on every beat (0.5 s apart)
@@ -328,10 +334,12 @@ def test_cli_guitar_notes_dettato_skips_basic_pitch_fixes(
     assert {n.pitch for n in bass.notes} == {40}
 
 
-def test_cli_guitar_notes_defaults_to_basic_pitch(
+def test_cli_guitar_notes_basic_pitch_still_works(
         fake_song: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--guitar-notes basic-pitch brings back the old note finder for the guitar."""
     def boom(*a, **k):
-        raise AssertionError("dettato must not run by default")
+        raise AssertionError("dettato must not run with --guitar-notes basic-pitch")
 
     monkeypatch.setattr(midicvt, "transcribe_dettato", boom)
-    midicvt.main([str(fake_song), "-o", str(tmp_path / "out"), "--no-lead-split"])
+    midicvt.main([str(fake_song), "-o", str(tmp_path / "out"), "--no-lead-split",
+                  "--guitar-notes", "basic-pitch"])
