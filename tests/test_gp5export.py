@@ -609,3 +609,85 @@ def test_gp5export_cli_lead_zone_off(tmp_path: Path) -> None:
     lead_off = _frets_of(gp.parse(str(off)).tracks[1])
     assert lead_on != lead_off
     assert all(s in gx.LEAD_ZONE_STRINGS for s, _ in lead_on[1:])
+
+
+# ------------------------------------------------------------------ lyrics
+
+def _sung_midi(lyric_times: list[tuple[str, float]]) -> pretty_midi.PrettyMIDI:
+    """Make a sheet MIDI with a guitar and a vocal line plus lyric events.
+
+    At 120 BPM a 4/4 bar lasts 2 s, so the vocal notes start at bar 2
+    (2.0 s), one every quarter note.
+
+    Args:
+        lyric_times: (text, time) MIDI lyric events.
+
+    Returns:
+        The MIDI.
+    """
+    pm = pretty_midi.PrettyMIDI(initial_tempo=120)
+    gtr = pretty_midi.Instrument(program=29, name="guitar")
+    gtr.notes = [pretty_midi.Note(80, 45, 0.0, 4.0)]
+    voc = pretty_midi.Instrument(program=53, name="vocals")
+    voc.notes = [pretty_midi.Note(80, 62 + k, 2.0 + k * 0.5, 2.45 + k * 0.5) for k in range(4)]
+    pm.instruments = [gtr, voc]
+    pm.lyrics = [pretty_midi.Lyric(t, s) for t, s in lyric_times]
+    return pm
+
+
+def test_gp5_lyrics_ride_on_the_vocals_track(tmp_path: Path) -> None:
+    """Guitar Pro gets the text "weath-er-man best", carried by the Vocals
+    track, starting at bar 2 where the first sung note is."""
+    pm = _sung_midi([("weath-", 2.0), ("er-", 2.5), ("man", 3.0), ("best", 3.5)])
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(pm, path, title="S", tuning="standard")
+    song = gp.parse(str(path))
+    vocals = next(t for t in song.tracks if t.name == "Vocals")
+    assert song.lyrics.trackChoice == vocals.number
+    assert song.lyrics.lines[0].startingMeasure == 2
+    assert song.lyrics.lines[0].lyrics == "weath-er-man best"
+
+
+def test_gp5_lyrics_join_syllables_on_one_beat(tmp_path: Path) -> None:
+    """Two syllables on one sung note become one syllable of text, so
+    every later word stays on its own note."""
+    pm = _sung_midi([("weath-", 2.0), ("er-", 2.06), ("man", 2.5), ("best", 3.0), ("I", 3.5)])
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(pm, path, title="S", tuning="standard")
+    assert gp.parse(str(path)).lyrics.lines[0].lyrics == "weather-man best I"
+
+
+def test_gp5_without_lyrics_has_an_empty_lyrics_block(tmp_path: Path) -> None:
+    """No MIDI lyrics: the lyrics block stays empty."""
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(_sung_midi([]), path, title="S", tuning="standard")
+    assert all(line.lyrics == "" for line in gp.parse(str(path)).lyrics.lines)
+
+
+def test_gp5_vocals_with_lyrics_have_no_tied_notes(tmp_path: Path) -> None:
+    """guitarz's alphaTab gives a syllable to every beat that is not a
+    rest, tied beats included (Guitar Pro skips ties), so on Weatherman the
+    lyrics ran ahead of the singing. A vocal track with lyrics therefore
+    gets a rest where a note would go on as a tie: a note crossing the bar
+    line (here 3.5-4.3 s at 120 BPM, bar 2 ends at 4.0 s) stops at the bar
+    line, and every reader then counts one note per syllable."""
+    pm = _sung_midi([("weath-", 2.0), ("er-", 2.5), ("man", 3.0), ("best", 3.5)])
+    pm.instruments[1].notes[-1].end = 4.3
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(pm, path, title="S", tuning="standard")
+    song = gp.parse(str(path))
+    vocals = next(t for t in song.tracks if t.name == "Vocals")
+    beats = [b for m in vocals.measures for v in m.voices for b in v.beats]
+    assert not any(n.type == gp.NoteType.tie for b in beats for n in b.notes)
+    assert sum(1 for b in beats if b.notes) == 4
+
+
+def test_gp5_vocals_without_lyrics_keep_their_ties(tmp_path: Path) -> None:
+    """No lyrics: a vocal note crossing the bar line is tied as usual."""
+    pm = _sung_midi([])
+    pm.instruments[1].notes[-1].end = 4.3
+    path = tmp_path / "s.gp5"
+    gx.write_gp5(pm, path, title="S", tuning="standard")
+    vocals = next(t for t in gp.parse(str(path)).tracks if t.name == "Vocals")
+    assert any(n.type == gp.NoteType.tie for m in vocals.measures for v in m.voices
+               for b in v.beats for n in b.notes)

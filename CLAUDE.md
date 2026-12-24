@@ -63,6 +63,20 @@ Test functions get docstrings stating the behavior they pin down.
   `beat_times` = inverse of `sheet_beat`) and `<song>.stems/{mix,<stem>}.mp3` (ffmpeg via
   `encode_mp3`, faked in tests; skipped when the MP3 is newer). `--gps`/`--gp5-dir` and
   `split_parts --gps` copy both beside the .gp5; guitarz reads them.
+- Lyrics (default; `--no-lyrics` off): `lyrics.py` runs Whisper in another venv
+  (`MIDICVT_WHISPER_PYTHON`, default xil-pipeline's venv-whisper) as a subprocess:
+  audio decoded by ffmpeg and passed as samples (that venv's PyAV is too new for paths),
+  LD_LIBRARY_PATH gets this venv's nvidia/cublas etc. (ctranslate2 needs libcublas.so.12).
+  Words -> pyphen syllables -> ONE vocal note per syllable (pitch of the most-overlapping
+  Basic Pitch note) -> MIDI lyric events ("weath-", "er-", "man") -> to_grid -> gp5export
+  `song_lyrics` (syllables sharing a beat are joined so the in-order text never shifts).
+  Weatherman: 188 words, 253 syllables = 253 sung beats. Tests fake `lyrics.transcribe_words`.
+  Whisper runs TWICE (VAD on/off) and `merge_words` keeps all VAD words plus raw-pass words
+  in VAD gaps (>0.6 s) with p >= 0.5: VAD cut Weatherman bars 106-109, the raw pass lost a verse.
+  `--words FILE` = hand-corrected word list instead of Whisper (saved to <song>.words.json).
+  A Vocals track WITH lyrics gets rests instead of tied beats (`_add_track(ties=False)`):
+  alphaTab (guitarz) gives a syllable to every non-rest beat, ties included (Guitar Pro
+  skips ties; TuxGuitar splits syllables only at spaces, so hyphenated words drift there).
 - Restrike merge (default; `--no-restrike-merge` off): `merge_restrikes` joins a same-pitch
   note that starts while the note still rings and has no attack in the stem. Runs per stem
   AND after chord fill (a stray fifth inside a held chord becomes a whole chord copy there).

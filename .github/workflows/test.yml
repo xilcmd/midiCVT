@@ -29,8 +29,8 @@ jobs:
       # The tests fake every ML step (Demucs, Basic Pitch, ADTOF, madmom), so
       # CI installs only what the code imports at the top: no torch or TF.
       - name: Install test dependencies
-        run: pip install librosa pretty-midi pyguitarpro soundfile numpy pytest ruff
+        run: pip install librosa pretty-midi pyguitarpro soundfile numpy pyphen pytest ruff
       - name: Lint
-        run: ruff check midicvt.py gp5export.py chordfill.py split_parts.py tests/
+        run: ruff check midicvt.py gp5export.py chordfill.py split_parts.py lyrics.py tests/
       - name: Run tests
         run: pytest tests/ -v --tb=short -rs

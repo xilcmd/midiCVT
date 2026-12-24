@@ -43,6 +43,14 @@ notes (65% vs 48%); see `tools/FIDELITY.md`. It needs a GPU to be fast (about 30
 per song on an RTX 3050). Its notes skip the onset snap, restrike merge and early
 shift, which made them worse.
 
+Lyrics: Whisper (faster-whisper, in its own venv; default the one xil-pipeline
+builds, override with `MIDICVT_WHISPER_PYTHON`) hears the words of the vocal stem.
+The Vocals track is rebuilt as one note per sung syllable, so Guitar Pro's lyrics
+(which it hands out to notes in order, with no times) land on the right notes, and
+the text goes into the tab's lyrics block. Whisper's words are saved as
+`<song>.words.json` for checking. `--no-lyrics` keeps the Basic Pitch vocal notes.
+The lyrics belong to their writers, like the music.
+
 ## Develop
 
 ```bash

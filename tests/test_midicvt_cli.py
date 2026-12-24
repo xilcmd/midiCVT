@@ -64,6 +64,9 @@ def fake_song(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(midicvt, "chord_segments", lambda *a, **k: [])
     # No ffmpeg in tests (CI has none): the companion's MP3s are byte copies.
     monkeypatch.setattr(midicvt, "encode_mp3", lambda src, dest: shutil.copyfile(src, dest))
+    # No Whisper in tests: no words heard unless a test says so.
+    import lyrics
+    monkeypatch.setattr(lyrics, "transcribe_words", lambda *a, **k: None)
     return song
 
 
@@ -364,3 +367,62 @@ def test_cli_dettato_tuning_comes_from_basic_pitch(
     assert guitar.strings[-1].value == 38
     tab = pretty_midi.PrettyMIDI(str(out / "midi" / "guitar.mid")).instruments[0]
     assert {n.pitch for n in tab.notes} == {45}
+
+
+def _with_vocals(monkeypatch: pytest.MonkeyPatch, song: Path, words: list[dict]) -> None:
+    """Add a vocal stem to the fake song, and fake Whisper's words.
+
+    Args:
+        monkeypatch: pytest's patch helper.
+        song: the fake song (it doubles as every stem).
+        words: what the fake Whisper hears.
+    """
+    import lyrics
+    stems = {name: song for name in ("guitar", "bass", "drums", "vocals")}
+    monkeypatch.setattr(midicvt, "split_song", lambda *a, **k: stems)
+    monkeypatch.setattr(lyrics, "transcribe_words", lambda *a, **k: words)
+
+
+WORDS = [{"start": 2.0, "end": 2.9, "word": "Weatherman,", "p": 0.99},
+         {"start": 3.0, "end": 3.3, "word": "do", "p": 0.98},
+         {"start": 3.5, "end": 3.8, "word": "best", "p": 0.97}]
+
+
+def test_cli_writes_lyrics_on_the_vocals_track(fake_song: Path, tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """With Whisper's words, the vocal track gets one note per syllable
+    (weath-er-man do best = 5) and the tab carries the text on it."""
+    _with_vocals(monkeypatch, fake_song, WORDS)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out)])
+    song = gp.parse(str(out / "Fake Song.gp5"))
+    vocals = next(t for t in song.tracks if t.name == "Vocals")
+    sung = [b for m in vocals.measures for v in m.voices for b in v.beats
+            if b.notes and all(n.type != gp.NoteType.tie for n in b.notes)]
+    assert len(sung) == 5
+    assert song.lyrics.trackChoice == vocals.number
+    assert song.lyrics.lines[0].lyrics == "Weath-er-man do best"
+
+
+def test_cli_no_lyrics_keeps_the_heard_vocal_notes(fake_song: Path, tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """--no-lyrics: no Whisper, the vocal notes stay as Basic Pitch heard
+    them, and the lyrics block stays empty."""
+    _with_vocals(monkeypatch, fake_song, WORDS)
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--no-lyrics"])
+    song = gp.parse(str(out / "Fake Song.gp5"))
+    assert all(line.lyrics == "" for line in song.lyrics.lines)
+
+
+def test_cli_words_file_replaces_whisper(fake_song: Path, tmp_path: Path,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """--words FILE uses a hand-corrected word list instead of Whisper:
+    here "Weatherman," is removed, leaving "do best"."""
+    import json
+    _with_vocals(monkeypatch, fake_song, WORDS)
+    words = tmp_path / "fixed.words.json"
+    words.write_text(json.dumps(WORDS[1:]))
+    out = tmp_path / "out"
+    midicvt.main([str(fake_song), "-o", str(out), "--words", str(words)])
+    assert gp.parse(str(out / "Fake Song.gp5")).lyrics.lines[0].lyrics == "do best"
