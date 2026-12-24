@@ -14,6 +14,7 @@ dependencies = [
     "librosa>=0.11.0",
     "pretty-midi>=0.2.11.post0",
     "pyguitarpro>=0.9",
+    "pyphen>=0.19.0",
     "soundfile>=0.14.0",
     "torch>=2.6 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
 ]

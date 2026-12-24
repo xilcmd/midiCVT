@@ -598,9 +598,10 @@ def to_grid(pm: pretty_midi.PrettyMIDI, beats: np.ndarray, tempo: float,
                 by_pitch.setdefault(n.pitch, []).append(n)
         g.notes.sort(key=lambda n: n.start)
         out.instruments.append(g)
-    # Chord names (text events) go on the grid with the notes.
+    # Chord names (text events) and lyrics go on the grid with the notes.
     out.text_events = [pretty_midi.Text(t.text, snap(t.time) * spb)
                        for t in pm.text_events]
+    out.lyrics = [pretty_midi.Lyric(t.text, snap(t.time) * spb) for t in pm.lyrics]
     return out
 
 
@@ -742,6 +743,51 @@ def render_preview(pm: pretty_midi.PrettyMIDI, path: Path, sr: int = 22050) -> N
 
 # -------------------------------------------------------------------- main
 
+def add_lyrics(inst: pretty_midi.Instrument, wav: Path, words_path: Path,
+               given: Path | None = None) -> list[pretty_midi.Lyric]:
+    """Hear the words of the vocal stem and rebuild the vocal notes from them.
+
+    Whisper's words (see :mod:`lyrics`) are split into syllables; the vocal
+    track is replaced by one note per syllable at the pitch Basic Pitch
+    heard, so Guitar Pro's in-order lyrics land on the right notes. The
+    words are also saved as JSON for checking by hand.
+
+    Args:
+        inst: the vocal track (Basic Pitch notes); changed in place.
+        wav: the vocal stem.
+        words_path: where to save the words used.
+        given: a word list (JSON) to use instead of Whisper, such as a
+            hand-corrected copy of ``words_path``.
+
+    Returns:
+        One MIDI lyric event per syllable; empty when Whisper is missing or
+        heard nothing (the vocal notes are then left as they were).
+    """
+    import json
+
+    import lyrics as ly
+
+    if given is not None:
+        words = json.loads(given.read_text())
+        log(f"vocals: words from {given} (not Whisper)")
+    else:
+        words = ly.transcribe_words(wav)
+    if words is None:
+        log(f"vocals: no Whisper venv at {ly.WHISPER_PYTHON}; lyrics skipped")
+        return []
+    sylls = ly.syllable_times(words)
+    notes = ly.vocal_notes(sylls, inst.notes, velocity=max((n.velocity for n in inst.notes), default=80))
+    if not notes:
+        log("vocals: Whisper heard no words; lyrics skipped")
+        return []
+    if given is None or given.resolve() != words_path.resolve():
+        words_path.write_text(json.dumps(words, indent=1))
+    log(f"vocals: {len(words)} words, {len(sylls)} syllables -> one note each "
+        f"(was {len(inst.notes)} notes); words in {words_path.name}")
+    inst.notes = notes
+    return ly.midi_lyrics(sylls)
+
+
 def write_single(inst: pretty_midi.Instrument, tempo: float, path: Path) -> None:
     pm = pretty_midi.PrettyMIDI(initial_tempo=tempo)
     pm.instruments.append(inst)
@@ -793,6 +839,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-chord-fill", action="store_true",
                     help="keep only the guitar notes Basic Pitch heard (default: "
                          "complete power chords where it heard only root/fifth)")
+    ap.add_argument("--no-lyrics", action="store_true",
+                    help="do not hear the words with Whisper (default: rebuild the "
+                         "vocal notes one per sung syllable and write the lyrics "
+                         "into the tab; skipped when no Whisper venv is found)")
+    ap.add_argument("--words", type=Path, default=None,
+                    help="use this word list (JSON, like <song>.words.json, e.g. "
+                         "corrected by hand) instead of hearing the words with Whisper")
     ap.add_argument("--no-companion", action="store_true",
                     help="do not write <song>.sync.json and <song>.stems/ "
                          "(guitarz uses them to play the recording under the tab)")
@@ -824,6 +877,7 @@ def main(argv: list[str] | None = None) -> int:
         old.unlink()
 
     played: dict[str, Path] = {}  # stems worth playing along with in guitarz
+    sung_lyrics: list[pretty_midi.Lyric] = []
     # With dettato on the guitar, Basic Pitch's guitar notes still decide
     # the tuning: the low-note rule was measured on them, and dettato's low
     # notes moved 6 of 24 songs to another tuning (tools/FIDELITY.md).
@@ -866,10 +920,14 @@ def main(argv: list[str] | None = None) -> int:
         if stem == "guitar" and bp_fixes and not args.no_onset_snap:
             # Measured order: snap, join, then this shift (tools/notes_eval.py).
             shift_starts(inst, GUITAR_EARLY_SEC)
+        if stem == "vocals" and not args.no_lyrics:
+            sung_lyrics = add_lyrics(inst, wav, out / f"{song.stem}.words.json", args.words)
         write_single(inst, tempo, midi_dir / f"{stem}.mid")
         played[stem] = wav
         combined.instruments.append(inst)
         log(f"{stem}: {len(inst.notes)} notes -> midi/{stem}.mid")
+
+    combined.lyrics = sung_lyrics
 
     guitar = next((i for i in combined.instruments if i.name == "guitar"), None)
     if guitar is not None and not args.no_lead_split:

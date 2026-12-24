@@ -198,3 +198,13 @@ def test_shift_starts_moves_notes_earlier_and_keeps_ends() -> None:
     midicvt.shift_starts(inst, 0.03)
     assert [round(n.start, 3) for n in inst.notes] == [0.0, 0.97]
     assert [round(n.end, 3) for n in inst.notes] == [0.51, 1.5]
+
+
+def test_sheet_keeps_lyrics_on_the_grid() -> None:
+    """MIDI lyric events move to the sheet grid like the notes."""
+    pm = pretty_midi.PrettyMIDI(initial_tempo=120)
+    pm.instruments = [_inst([1.0])]
+    pm.lyrics = [pretty_midi.Lyric("man", 0.98)]
+    sheet = midicvt.to_grid(pm, np.arange(0.0, 8.0, 0.5), 120)
+    note = sheet.instruments[0].notes[0]
+    assert [(t.text, t.time) for t in sheet.lyrics] == [("man", note.start)]

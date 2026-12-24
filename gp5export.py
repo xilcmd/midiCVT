@@ -559,7 +559,8 @@ def _new_song(title: str, tempo: int, bars: int) -> gp.Song:
 def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
                channel: int, bars: list[list[Segment]], drums: bool,
                chords: dict[int, str] | None = None,
-               zone: tuple[int, int] | None = None) -> None:
+               zone: tuple[int, int] | None = None,
+               ties: bool = True) -> None:
     """Append one track and write its bars, fingering as it goes.
 
     Each segment becomes one or more beats (see :func:`split_steps`); the
@@ -582,6 +583,9 @@ def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
             start); None or empty for no chord markers.
         zone: lead zone frets for the fingering (see :func:`_zone_cost`);
             None for none.
+        ties: False to write a rest where a note would go on as a tied
+            beat. Used for a vocal track that carries lyrics: alphaTab
+            (guitarz) gives every non-rest beat a syllable, tied ones too.
     """
     midi = gp.MidiChannel(
         channel=_DRUM_CHANNEL if drums else channel,
@@ -618,8 +622,10 @@ def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
                 if sounding:
                     tied = seg.tie or k > 0
                     kind = gp.NoteType.tie if tied and not drums else gp.NoteType.normal
-                    if drums and tied:
-                        # A drum hit does not ring on: rest instead of a tie.
+                    if tied and (drums or not ties):
+                        # A drum hit does not ring on, and a vocal line with
+                        # lyrics must not hold tied beats (alphaTab gives each
+                        # one a syllable): rest instead of a tie.
                         beat.status = gp.BeatStatus.rest
                     else:
                         beat.notes = [
@@ -634,6 +640,51 @@ def _add_track(song: gp.Song, name: str, tuning: list[int], program: int,
                     marks = marks[len(names):]
                 pos = end
                 voice.beats.append(beat)
+
+
+def song_lyrics(bars: list[list[Segment]], events: list[pretty_midi.Lyric],
+                step_sec: float, track_number: int) -> gp.Lyrics:
+    """Build Guitar Pro's lyrics block from MIDI lyric events.
+
+    Guitar Pro gives the syllables of its text, in order, to the sounding
+    notes of one track (tied notes and rests skipped), from a starting
+    bar on. So each syllable is placed on the sung beat it falls in (the
+    latest beat starting at or before it); syllables that share a beat
+    are written as one (:func:`lyrics.beat_text`), so every later word
+    stays on its own note. The text starts at the bar of the first sung
+    beat that has a syllable.
+
+    Args:
+        bars: the vocal track's segments, from :func:`to_segments`.
+        events: MIDI lyric events (one syllable each, a trailing hyphen
+            when the word goes on), on the sheet grid.
+        step_sec: length of one sixteenth note in seconds.
+        track_number: Guitar Pro number (1-based) of the vocal track.
+
+    Returns:
+        The lyrics block; its lines are empty when there are no events.
+    """
+    import lyrics as ly
+
+    starts = []
+    for b, segs in enumerate(bars):
+        pos = b * STEPS_PER_BAR
+        for seg in segs:
+            if seg.pitches and not seg.tie:
+                starts.append(pos)
+            pos += seg.steps
+    per_beat: dict[int, list[str]] = {}
+    for e in sorted(events, key=lambda e: e.time):
+        step = round(e.time / step_sec)
+        k = max((i for i, s in enumerate(starts) if s <= step), default=0)
+        if starts:
+            per_beat.setdefault(k, []).append(e.text)
+    lines = [gp.LyricLine(1, "") for _ in range(5)]
+    if per_beat:
+        first = min(per_beat)
+        texts = [ly.beat_text(per_beat[k]) for k in sorted(per_beat)]
+        lines[0] = gp.LyricLine(starts[first] // STEPS_PER_BAR + 1, ly.lyric_text(texts))
+    return gp.Lyrics(trackChoice=track_number if per_beat else 0, lines=lines)
 
 
 def midi_to_song(pm: pretty_midi.PrettyMIDI, title: str,
@@ -686,11 +737,16 @@ def midi_to_song(pm: pretty_midi.PrettyMIDI, title: str,
             strings = TUNINGS["bass" if tuning == "standard" else f"bass_{tuning}"]
         else:
             strings = TUNINGS[tuning]
+        segments = to_segments(inst, step_sec, bars, track_gain(inst))
         _add_track(song, name, strings, inst.program,
                    0 if inst.is_drum else next(channels),
-                   to_segments(inst, step_sec, bars, track_gain(inst)), inst.is_drum,
+                   segments, inst.is_drum,
                    chords if inst.name.lower() == rhythm else None,
-                   lead_zone if name == "Lead Guitar" else None)
+                   lead_zone if name == "Lead Guitar" else None,
+                   ties=not (name == "Vocals" and pm.lyrics))
+        if name == "Vocals" and pm.lyrics:
+            # Lyrics (MIDI lyric events) ride on the vocal track's notes.
+            song.lyrics = song_lyrics(segments, pm.lyrics, step_sec, len(song.tracks))
     return song
 
 
