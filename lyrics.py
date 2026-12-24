@@ -24,6 +24,7 @@ The lyrics belong to their writers, like the music (see NOTICE.md).
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -44,6 +45,10 @@ WHISPER_MODEL = "large-v3-turbo"
 
 #: Shortest vocal note, in seconds, so a fast syllable still shows.
 MIN_NOTE_SEC = 0.08
+
+#: Smallest gap between two syllable starts. Whisper can give two words the
+#: same start; equal starts would make a zero-length vocal note.
+MIN_GAP_SEC = 0.01
 
 # Whisper runs in its own process and venv. The audio is decoded by ffmpeg
 # here and passed as samples, because that venv's PyAV is newer than its
@@ -71,6 +76,9 @@ json.dump(passes, sys.stdout)
 GAP_MIN_P = 0.5
 #: The filtered pass "heard something here" within this many seconds.
 GAP_SEC = 0.6
+#: A word with no other word this close on either side is a Whisper
+#: invention ("you." alone in a quiet intro, then 25-40 s of nothing).
+LONE_SEC = 8.0
 
 
 @dataclass
@@ -156,7 +164,9 @@ def merge_words(vad: list[dict], raw: list[dict], gap: float = GAP_SEC,
     is added only where the filtered pass heard nothing within ``gap``
     seconds, and only when Whisper is at least ``min_p`` sure of it (unsure
     words in near silence are guesses). A word that repeats the previous
-    one within 0.1 s is dropped.
+    one within 0.1 s is dropped, and so is a lone word with no other word
+    within :data:`LONE_SEC` on either side (Whisper invents "you." in quiet
+    intros: 4 of 22 songs).
 
     Args:
         vad: words of the pass with the speech filter on.
@@ -176,7 +186,10 @@ def merge_words(vad: list[dict], raw: list[dict], gap: float = GAP_SEC,
                 w["word"].strip(".,!?").lower() == out[-1]["word"].strip(".,!?").lower():
             continue
         out.append(w)
-    return out
+    # Drop lone words (see LONE_SEC): real lyrics come in lines.
+    return [w for i, w in enumerate(out)
+            if any(abs(w["start"] - o["start"]) <= LONE_SEC
+                   for j, o in enumerate(out) if j != i)]
 
 
 def syllables(word: str) -> list[str]:
@@ -203,7 +216,9 @@ def syllable_times(words: list[dict]) -> list[Syllable]:
     """Give every syllable of every word its own time.
 
     Whisper times whole words; a word's syllables share its time span
-    evenly, which is close enough for one note each.
+    evenly, which is close enough for one note each.  Starts are kept at least
+    :data:`MIN_GAP_SEC` apart, because Whisper can give two words the same
+    start.
 
     Args:
         words: Whisper words (start, end, word), in time order.
@@ -220,6 +235,13 @@ def syllable_times(words: list[dict]) -> list[Syllable]:
         for k, text in enumerate(parts):
             a = w["start"] + k * step
             out.append(Syllable(a, a + step, text, k == len(parts) - 1))
+    # Keep starts strictly increasing (see MIN_GAP_SEC). Syllables this close
+    # snap to the same sixteenth and are written as one (gp5export).
+    out.sort(key=lambda s: s.start)
+    for prev, s in itertools.pairwise(out):
+        if s.start < prev.start + MIN_GAP_SEC:
+            s.start = prev.start + MIN_GAP_SEC
+            s.end = max(s.end, s.start + MIN_GAP_SEC)
     return out
 
 
