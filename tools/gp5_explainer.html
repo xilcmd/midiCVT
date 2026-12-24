@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inside a GP5 file</title>
+<meta name="claude:search" content="An interactive explainer of the Guitar Pro 5 (.gp5) binary file format, using a real Drop D tab of the song Weatherman. A to-scale strip shows every part of the file; clicking a part explains it. One bar of the rhythm guitar is drawn as tab and decoded byte by byte, with its beats mapped to real seconds. Like a hex viewer and file-format reference in one.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#14100e);--ink:light-dark(#1c1411,#efe7e2);--soft:light-dark(#6b5a52,#b3a39b);
+  --wood:light-dark(#4a2a1c,#2b1a12);--woodink:#f4ece6;--fret:#c9ccd1;
+  --acc:light-dark(#0e7c70,#3fc2b2);--panel:light-dark(#f6f1ee,#1f1815);--rule:light-dark(#e4d9d3,#3a2e29);
+  --h1:light-dark(#c98a2b,#d9a04a);--h2:light-dark(#8f5a8a,#c08bbb);--h3:light-dark(#3d7ab8,#78aee3);
+  --t1:#8c6a5a;--t2:#5f8f6a;--t3:#4d7ea8;--t4:#c4572b;--t5:#b08a2e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,Inter,sans-serif;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,50px);font-weight:800}
+h2{font-size:clamp(24px,3.2vw,34px);font-weight:700;margin-bottom:.4em}
+h3{font-size:18px;font-weight:700}
+p{max-width:68ch;margin:.5em 0}
+code,.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--wood);color:var(--woodink)}
+.hero p{color:#d9cbc2}
+.hero .lede{font-size:18px;margin-top:12px}
+.facts{display:flex;flex-wrap:wrap;gap:10px 28px;margin:22px 0 26px}
+.facts div{font-size:14px;color:#cdbdb3}
+.facts b{display:block;font:700 26px/1.1 Archivo,sans-serif;color:#fff}
+.strip{display:flex;height:84px;border-radius:6px;overflow:hidden;background:#1a100b;box-shadow:0 2px 0 #1a100b,inset 0 0 0 1px #00000040}
+.strip button{border:0;margin:0;padding:6px 8px;font:600 13px/1.2 Inter,sans-serif;color:#fff;text-align:left;cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-right:2px solid #1a100b;position:relative;min-height:44px;min-width:18px}
+.strip button:last-child{border-right:0}
+.strip button span{display:block;font-weight:400;opacity:.85}
+.strip button:focus-visible{outline:3px solid #fff;outline-offset:-3px}
+.strip button[aria-pressed=true]{box-shadow:inset 0 -6px 0 #fff}
+.zoomlab{display:flex;justify-content:space-between;font-size:13px;color:#cdbdb3;margin:14px 0 6px}
+.zoom{height:64px}
+.detail{background:#ffffff10;border:1px solid #ffffff25;border-radius:6px;padding:16px 18px;margin-top:18px;min-height:110px}
+.detail h3{color:#fff}
+.detail .rng{font:500 13px "IBM Plex Mono",monospace;color:#e8c58a}
+.detail p{margin:.35em 0 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;margin-top:18px}
+.trk{background:var(--panel);border-radius:6px;padding:14px 16px}
+.trk .meta{font-size:14px;color:var(--soft);margin:4px 0 10px}
+.trk svg{width:100%;height:auto;display:block}
+.trk .n{font-size:14px;margin-top:8px}
+.bar{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;margin-top:16px}
+@media(max-width:820px){.bar{grid-template-columns:minmax(0,1fr)}}
+.staff{background:var(--panel);border-radius:6px;padding:12px}
+.staff svg{width:100%;height:auto;display:block}
+.staff svg .hit{cursor:pointer}
+.staff svg .hit:focus{outline:none}
+.staff svg .hit:focus-visible rect.box{stroke:var(--acc);stroke-width:3}
+.beats{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.beats button{font:500 14px Inter,sans-serif;border:1px solid var(--rule);background:var(--bg);color:var(--ink);border-radius:999px;padding:0 14px;min-height:44px;cursor:pointer}
+.beats button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+.beats button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.hex{background:var(--panel);border-radius:6px;padding:14px 16px}
+.bytes{display:flex;flex-wrap:wrap;gap:4px;font:500 14px "IBM Plex Mono",monospace;margin:10px 0 12px}
+.bytes span{padding:3px 5px;border-radius:3px;background:var(--bg);border:1px solid var(--rule)}
+.bytes span.g1{background:var(--h1);color:#fff;border-color:transparent}
+.bytes span.g2{background:var(--h2);color:#fff;border-color:transparent}
+.bytes span.g3{background:var(--h3);color:#fff;border-color:transparent}
+.bytes span.more{background:none;border:0;color:var(--soft)}
+.key{list-style:none;padding:0;margin:0;font-size:15px}
+.key li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:6px 0;border-top:1px solid var(--rule)}
+.key li code{font-size:13px;padding:1px 6px;border-radius:3px;color:#fff;align-self:start}
+.time{margin-top:26px}
+.tl{position:relative;height:96px;margin-top:10px;border-bottom:2px solid var(--ink)}
+.tl .bt{position:absolute;bottom:-2px;width:2px;height:16px;background:var(--ink)}
+.tl .bt i{position:absolute;top:20px;left:-30px;width:60px;text-align:center;font:500 13px "IBM Plex Mono",monospace;font-style:normal;color:var(--soft)}
+.tl .ev{position:absolute;bottom:0;height:46px;border-radius:4px 4px 0 0;background:var(--acc);opacity:.9}
+.tl .ev.rest{background:repeating-linear-gradient(135deg,var(--rule) 0 6px,transparent 6px 12px);opacity:1}
+.tl .ev b{position:absolute;bottom:52px;left:0;font:600 13px Inter,sans-serif;white-space:nowrap;color:var(--ink)}
+.tlnote{font-size:14px;color:var(--soft);margin-top:34px}
+.not{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;margin-top:14px}
+.not div{border-top:3px solid var(--acc);padding-top:10px}
+.not h3{margin-bottom:4px}
+.foot{font-size:14px;color:var(--soft)}
+@media(prefers-reduced-motion:no-preference){.strip button{transition:filter .15s}.strip button:hover{filter:brightness(1.15)}}
+</style>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+  <h1>Inside a GP5 file</h1>
+  <p class="lede">A Guitar Pro 5 tab is one binary file: numbers and text packed in a fixed order. This is the real file <code>~/gps/DropD/07 Weatherman.gp5</code>, made by midiCVT, drawn to scale. Click any part.</p>
+  <div class="facts">
+    <div><b>59,337</b>bytes</div>
+    <div><b>5</b>tracks</div>
+    <div><b>122</b>bars, all 4/4</div>
+    <div><b>146</b>beats per minute</div>
+    <div><b>Drop D</b>tuning</div>
+  </div>
+  <div class="zoomlab"><span>Whole file, 0 to 59,337 bytes</span><span>95% of it is the music</span></div>
+  <div class="strip" id="whole" role="group" aria-label="Whole file to scale"></div>
+  <div class="zoomlab"><span>Zoom: the first 2,737 bytes (the setup, before any note)</span><span>4.6% of the file</span></div>
+  <div class="strip zoom" id="head" role="group" aria-label="File setup zoomed in"></div>
+  <div class="detail" id="detail" aria-live="polite"></div>
+</div>
+</header>
+
+<section class="band">
+<div class="wrap">
+  <h2>Each instrument is a track with its own strings</h2>
+  <p>A track stores its name, how many strings it has and the pitch of each string. Notes are later written as <b>string and fret</b>, so the tuning is what turns a fret into a pitch. All five tracks share the same 122 bar headers, so they always have the same bars and time signatures.</p>
+  <div class="grid" id="tracks"></div>
+</div>
+</section>
+
+<section class="band" style="background:var(--panel)">
+<div class="wrap">
+  <h2>One bar, byte by byte</h2>
+  <p>Rhythm Guitar, bar 2: a D5 power chord, struck twice. A bar is a list of <b>beats</b>. Each beat stores only its length (1/16, dotted 1/8 …), whether it is a rest, and its notes. Pick a beat to see its real bytes.</p>
+  <div class="bar">
+    <div>
+      <div class="staff" style="background:var(--bg)"><svg id="tab" viewBox="0 0 640 230" role="img" aria-label="Tab of bar 2"></svg></div>
+      <div class="beats" id="beatbtns"></div>
+    </div>
+    <div class="hex" style="background:var(--bg)" id="hex" aria-live="polite"></div>
+  </div>
+
+  <div class="time">
+    <h3>There are no clock times in the file</h3>
+    <p>A beat's position is only the sum of the lengths before it. To know <i>when</i> it sounds, you need the tempo, and a real band drifts. So midiCVT also writes <code>07 Weatherman.sync.json</code> with the measured time of every beat. Here is bar 2 placed on those real times:</p>
+    <div class="scroll"><div class="tl" id="tl" style="min-width:520px"></div></div>
+    <p class="tlnote">Marks: the four beats of bar 2 and the start of bar 3, in seconds from the song's start (from sync.json). Beat lengths are not equal: the band is not a metronome.</p>
+  </div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+  <h2>What a GP5 file does not store</h2>
+  <div class="not">
+    <div><h3>No times</h3><p>Only note lengths and a tempo. Tempo changes ride inside beats (a "mix table change"). midiCVT writes one tempo, so it adds sync.json for real times.</p></div>
+    <div><h3>No pitches</h3><p>Only string and fret. D2 here is string 6, fret 0 in Drop D, but string 6, fret 10 would be D3. The tuning decides.</p></div>
+    <div><h3>No unrolled repeats</h3><p>A repeated section is stored once with a "play N more times" flag in its bar header. Weatherman has none; La Grange has five.</p></div>
+    <div><h3>One meter for all</h3><p>Time signatures live in the shared bar headers, so every track changes meter together. midiCVT writes every bar as 4/4.</p></div>
+  </div>
+  <p class="foot" style="margin-top:28px">Byte ranges were measured by reading the file with pyguitarpro and noting where each part starts and ends. The music in this tab belongs to its authors; the file is a machine transcription for non-commercial study.</p>
+</div>
+</section>
+
+<script>
+{
+const TOTAL = 59337;
+const parts = [
+  {id:"setup", n:"Setup", a:0, b:2737, c:"#a0877a", d:"Everything that comes before the first note: version, song facts, page layout, tempo, MIDI channels, bar headers and track settings. See the zoom row for the pieces."},
+  {id:"Vocals", n:"Vocals", a:2737, b:7313, c:"var(--t1)", d:"Vocals bars. midiCVT writes the sung melody as notes on a 6-string guitar track so it shows as tab: 442 beats, 206 notes."},
+  {id:"Bass", n:"Bass", a:7313, b:15586, c:"var(--t2)", d:"Bass bars: 788 beats, 608 notes on a 4-string bass in Drop D (D1 A1 D2 G2)."},
+  {id:"Drums", n:"Drums", a:15586, b:32588, c:"var(--t3)", d:"Drum bars: 1,588 beats, 1,454 hits. On a drum track the \"fret\" number is the General MIDI drum key: 36 kick, 38 snare, 42 hi-hat."},
+  {id:"Rhythm", n:"Rhythm Guitar", a:32588, b:54794, c:"var(--t4)", d:"The largest part: 739 beats, 2,082 notes, and 65 chord diagrams (D5, A#5 …). A chord diagram alone takes about 107 bytes, more than four 4-note chords."},
+  {id:"Lead", n:"Lead Guitar", a:54794, b:59337, c:"var(--t5)", d:"Lead Guitar bars: 327 beats, 335 notes. In bars without a solo it holds only rests, which cost 6 bytes each."}
+];
+parts.forEach(p => p.note = "Bars, stored bar by bar: bar 1 of every track, then bar 2 of every track, and so on. This color shows this track's share of all bar data.");
+parts[0].note = "";
+const head = [
+  {n:"Version", a:0, b:31, c:"#6f5a50", d:"Text \"FICHIER GUITAR PRO v5.10\" (French: Guitar Pro file), padded to 30 bytes with a length byte first. A reader checks this to know which layout follows."},
+  {n:"Song facts", a:31, b:292, c:"#7d6457", d:"Title \"07 Weatherman\", then subtitle, artist, album, words, music, copyright, tab writer and instructions; each text has its length first. Empty ones cost 5 bytes. midiCVT puts its rights note in copyright and in the 3 notice lines."},
+  {n:"Lyrics", a:292, b:336, c:"#8b6e5f", d:"Which track the lyrics belong to, and 5 lyric lines with their starting bar. Empty here."},
+  {n:"Sound", a:336, b:355, c:"#986f61", d:"Realistic Sound Engine master settings: master volume and a small equalizer."},
+  {n:"Page layout", a:355, b:614, c:"#a37766", d:"Paper size, margins, score size and the header and footer templates (\"Page %page%/%pages%\")."},
+  {n:"Tempo", a:614, b:637, c:"#c98a2b", d:"Tempo name, tempo 146 beats per minute, a hide-tempo flag, the key signature (C) and an octave value. This is the only tempo in this file."},
+  {n:"MIDI channels", a:637, b:1405, c:"#ad7f6c", d:"A table of 64 channels (4 ports of 16): sound (program), volume, pan, chorus, reverb, phaser and tremolo, 12 bytes each. Tracks point into this table."},
+  {n:"Directions", a:1405, b:1443, c:"#b38672", d:"Where Coda, Segno, Fine and \"D.C. al ...\" marks sit, one 2-byte bar number each; all unused here."},
+  {n:"Counts", a:1443, b:1455, c:"#b98e79", d:"Master reverb, then the two numbers a reader needs next: 122 bars and 5 tracks."},
+  {n:"Bar headers", a:1455, b:1950, c:"#8f5a8a", d:"One header per bar, shared by every track. A flag byte says what changes in this bar: time signature, repeat start, repeat count, 1st/2nd ending, marker, key. Bar 1 sets 4/4; the other 121 headers say \"no change\" in about 4 bytes."},
+  {n:"Tracks", a:1950, b:2737, c:"#3d7ab8", d:"Five track records, about 157 bytes each: name, number of strings, the pitch of each string (7 slots), MIDI port and channel, number of frets, capo, color and sound settings."}
+];
+const detail = document.getElementById("detail");
+function show(p, btn, group) {
+  document.querySelectorAll("#" + group + " button").forEach(x => x.setAttribute("aria-pressed", x === btn));
+  document.querySelectorAll(group === "whole" ? "#head button" : "#whole button").forEach(x => x.setAttribute("aria-pressed", false));
+  const size = (p.b - p.a).toLocaleString();
+  detail.innerHTML = `<h3>${p.n}</h3><div class="rng">bytes ${p.a.toLocaleString()} to ${p.b.toLocaleString()} · ${size} bytes · ${((p.b - p.a) / TOTAL * 100).toFixed(1)}% of the file</div><p>${p.d}</p>${p.note ? `<p>${p.note}</p>` : ""}`;
+}
+function strip(id, list, from, to) {
+  const el = document.getElementById(id);
+  el.innerHTML = list.map((p, i) => `<button type="button" data-i="${i}" style="flex:${p.b - p.a} 1 0;background:${p.c}" aria-pressed="false" title="${p.n}">${p.n}<span>${(p.b - p.a).toLocaleString()} B</span></button>`).join("");
+  el.querySelectorAll("button").forEach(b => b.addEventListener("click", () => show(list[+b.dataset.i], b, id)));
+}
+strip("whole", parts);
+strip("head", head);
+show(parts[4], document.querySelector('#whole button[data-i="4"]'), "whole");
+
+// ---- tracks
+const NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+const nm = m => NAMES[m % 12] + (Math.floor(m / 12) - 1);
+const tracks = [
+  {n:"Vocals", s:[64,59,55,50,45,38], beats:442, notes:206, bytes:4576, c:"var(--t1)", sound:"Synth voice (53)"},
+  {n:"Bass", s:[43,38,33,26], beats:788, notes:608, bytes:8273, c:"var(--t2)", sound:"Electric bass (33)"},
+  {n:"Drums", s:null, beats:1588, notes:1454, bytes:17002, c:"var(--t3)", sound:"Drum channel 10"},
+  {n:"Rhythm Guitar", s:[64,59,55,50,45,38], beats:739, notes:2082, bytes:22206, c:"var(--t4)", sound:"Overdriven guitar (29)", chords:65},
+  {n:"Lead Guitar", s:[64,59,55,50,45,38], beats:327, notes:335, bytes:4543, c:"var(--t5)", sound:"Overdriven guitar (29)"}
+];
+function strings(t) {
+  if (!t.s) return `<svg viewBox="0 0 240 92" aria-hidden="true">${[36,38,42,49,47].map((k, i) => `<g><circle cx="${28 + i * 46}" cy="40" r="17" fill="none" stroke="${t.c}" stroke-width="3"/><text x="${28 + i * 46}" y="45" text-anchor="middle" font-size="14" font-family="IBM Plex Mono" fill="currentColor">${k}</text><text x="${28 + i * 46}" y="80" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">${["kick","snare","hat","crash","tom"][i]}</text></g>`).join("")}</svg>`;
+  const h = t.s.length * 15 + 6;
+  return `<svg viewBox="0 0 240 ${h}" aria-label="Strings: ${t.s.map(nm).join(" ")}">${t.s.map((m, i) => {
+    const y = 10 + i * 15, low = (t.n !== "Drums") && i === t.s.length - 1;
+    return `<line x1="44" x2="234" y1="${y}" y2="${y}" stroke="${low ? t.c : "currentColor"}" stroke-width="${1 + i * .45}" opacity="${low ? 1 : .55}"/><text x="0" y="${y + 5}" font-size="13" font-family="IBM Plex Mono" fill="currentColor" font-weight="${low ? 600 : 400}">${nm(m)}</text>`;
+  }).join("")}</svg>`;
+}
+document.getElementById("tracks").innerHTML = tracks.map(t => `<div class="trk" style="border-top:4px solid ${t.c}"><h3>${t.n}</h3><div class="meta">${t.sound}${t.s ? ` · ${t.s.length} strings` : " · no tuning"}</div>${strings(t)}<div class="n">${t.beats.toLocaleString()} beats · ${t.notes.toLocaleString()} ${t.s ? "notes" : "hits"}${t.chords ? ` · ${t.chords} chord diagrams` : ""} · ${t.bytes.toLocaleString()} bytes of bars</div>${t.s && t.s[t.s.length - 1] % 12 === 2 ? `<div class="n" style="color:var(--soft)">Lowest string tuned to D: Drop D</div>` : ""}</div>`).join("");
+
+// ---- bar 2
+const TUN = [64,59,55,50,45,38];
+const beats = [
+  {lab:"Rest 1/16 + D5 diagram", pos:0, len:1, rest:true, chord:"D5", bytes:113,
+   hex:["42","02","02","01","00","00","00","00","02","0e","00","00","00","00","00","00","00","00","00","00","02","44","35"], more:90,
+   groups:[[0,1,"g1"],[1,2,"g2"],[2,3,"g3"]],
+   key:[["42","var(--h1)","Flags: 0x40 = status byte follows, 0x02 = chord diagram follows"],["02","var(--h2)","Status: 2 = rest"],["02","var(--h3)","Length: 2 = sixteenth"],["02 44 35","#7d6457","Inside the diagram: name length 2, then \"D\" \"5\"; later 7 fret slots, ff = string not played"]],
+   say:"A one-sixteenth rest that carries the D5 chord name and diagram. The diagram is 107 of its 113 bytes."},
+  {lab:"D5, dotted 1/8", pos:1, len:3, frets:[[3,2],[4,0],[5,0],[6,0]], bytes:25,
+   hex:["01","01","1e","30","01","06","02","00","30","01","06","00","00","30","01","06","00","00","30","01","06","00","00","00","00"],
+   groups:[[0,1,"g1"],[1,2,"g3"],[2,3,"g2"],[3,8,"g1"]],
+   key:[["01","var(--h1)","Flags: 0x01 = dotted"],["01","var(--h3)","Length: 1 = eighth (dotted = 3 sixteenths)"],["1e","var(--h2)","Which strings play: bits for strings 3, 4, 5, 6"],["30 01 06 02 00","var(--h1)","First note: flags, type 1 = normal, loudness 6 = f, fret 2, extra flags"],["30 01 06 00 00 ×3","#7d6457","The other three notes: fret 0 each; then 2 closing bytes"]],
+   say:"Four notes, 5 bytes each. String 3 fret 2 = A3, strings 4, 5, 6 open = D3, A2, D2."},
+  {lab:"Rest, dotted 1/8", pos:4, len:3, rest:true, bytes:6,
+   hex:["41","02","01","00","00","00"], groups:[[0,1,"g1"],[1,2,"g2"],[2,3,"g3"]],
+   key:[["41","var(--h1)","Flags: 0x40 status follows + 0x01 dotted"],["02","var(--h2)","Status: 2 = rest"],["01","var(--h3)","Length: eighth, dotted"],["00 00 00","#7d6457","No strings, then 2 closing bytes"]],
+   say:"The cheapest thing in the file: a rest is 6 bytes."},
+  {lab:"D5, dotted 1/4", pos:7, len:6, frets:[[3,2],[4,0],[5,0],[6,0]], bytes:25,
+   hex:["01","00","1e","30","01","06","02","00","30","01","06","00","00","30","01","06","00","00","30","01","06","00","00","00","00"],
+   groups:[[0,1,"g1"],[1,2,"g3"],[2,3,"g2"],[3,8,"g1"]],
+   key:[["01","var(--h1)","Flags: 0x01 = dotted"],["00","var(--h3)","Length: 0 = quarter (dotted = 6 sixteenths)"],["1e","var(--h2)","Strings 3, 4, 5, 6 again"],["30 01 06 02 00 …","var(--h1)","Same four notes as the first chord"]],
+   say:"The same chord again; only the length byte differs (00 instead of 01)."},
+  {lab:"Rest, dotted 1/8", pos:13, len:3, rest:true, bytes:6,
+   hex:["41","02","01","00","00","00"], groups:[[0,1,"g1"],[1,2,"g2"],[2,3,"g3"]],
+   key:[["41","var(--h1)","Flags: status follows + dotted"],["02","var(--h2)","Status: rest"],["01","var(--h3)","Length: eighth, dotted"]],
+   say:"Closes the bar: 1 + 3 + 3 + 6 + 3 = 16 sixteenths = one 4/4 bar."}
+];
+const svg = document.getElementById("tab");
+const X0 = 64, W = 560, step = W / 16, sy = i => 50 + i * 28;
+function drawTab(sel) {
+  let s = "";
+  for (let i = 0; i < 6; i++) s += `<line x1="${X0}" x2="${X0 + W}" y1="${sy(i)}" y2="${sy(i)}" stroke="currentColor" opacity=".45"/><text x="${X0 - 12}" y="${sy(i) + 5}" text-anchor="end" font-size="14" font-family="IBM Plex Mono" fill="currentColor" opacity=".8">${nm(TUN[i])}</text>`;
+  for (let k = 0; k <= 4; k++) s += `<line x1="${X0 + k * 4 * step}" x2="${X0 + k * 4 * step}" y1="${sy(0)}" y2="${sy(5)}" stroke="currentColor" stroke-width="${k % 4 ? 1 : 2}" opacity="${k % 4 ? .2 : .8}"/>${k < 4 ? `<text x="${X0 + k * 4 * step + 4}" y="${sy(5) + 26}" font-size="13" fill="currentColor" opacity=".6">beat ${k + 1}</text>` : ""}`;
+  beats.forEach((b, i) => {
+    const x = X0 + b.pos * step, w = b.len * step, on = i === sel;
+    s += `<g class="hit" tabindex="0" role="button" data-i="${i}" aria-label="${b.lab}"><rect class="box" x="${x + 2}" y="22" width="${w - 4}" height="${sy(5) - 8}" rx="4" fill="${on ? "var(--acc)" : "transparent"}" opacity="${on ? .16 : 1}" stroke="${on ? "var(--acc)" : "none"}"/>`;
+    if (b.chord) s += `<text x="${x + 4}" y="16" font-size="15" font-weight="700" font-family="Archivo" fill="var(--acc)">${b.chord}</text>`;
+    if (b.rest) s += `<text x="${x + w / 2}" y="${sy(2) + 18}" text-anchor="middle" font-size="13" fill="currentColor" opacity=".55">rest</text>`;
+    (b.frets || []).forEach(([str, f]) => s += `<rect x="${x + 6}" y="${sy(str - 1) - 10}" width="18" height="20" fill="var(--bg)"/><text x="${x + 15}" y="${sy(str - 1) + 5}" text-anchor="middle" font-size="16" font-weight="600" font-family="IBM Plex Mono" fill="currentColor">${f}</text>`);
+    s += `</g>`;
+  });
+  svg.innerHTML = s;
+  svg.querySelectorAll(".hit").forEach(g => {
+    g.addEventListener("click", () => pick(+g.dataset.i));
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(+g.dataset.i); } });
+  });
+}
+const btns = document.getElementById("beatbtns");
+btns.innerHTML = beats.map((b, i) => `<button type="button" id="beat${i}" data-i="${i}" aria-pressed="false">${b.lab}</button>`).join("");
+btns.querySelectorAll("button").forEach(x => x.addEventListener("click", () => pick(+x.dataset.i)));
+const hex = document.getElementById("hex");
+function pick(i) {
+  const b = beats[i];
+  drawTab(i);
+  btns.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", +x.dataset.i === i));
+  const cls = j => { for (const [a, z, c] of b.groups) if (j >= a && j < z) return c; return ""; };
+  hex.innerHTML = `<h3>${b.lab}: ${b.bytes} bytes</h3><div class="bytes">${b.hex.map((h, j) => `<span class="${cls(j)}">${h}</span>`).join("")}${b.more ? `<span class="more">… ${b.more} more</span>` : ""}</div><ul class="key">${b.key.map(([c, col, t]) => `<li><code style="background:${col}">${c}</code><span>${t}</span></li>`).join("")}</ul><p style="margin-top:10px">${b.say}</p>`;
+}
+pick(1);
+
+// ---- timeline from sync.json (beats 4..8 = bar 2 beats 1-4 and bar 3 beat 1)
+const T = [0.42, 0.83, 1.22, 1.63, 2.01];
+const at = s => { const k = Math.min(3, Math.floor(s / 4)); return T[k] + (s / 4 - k) * (T[k + 1] - T[k]); };
+const t0 = 0.30, t1 = 2.10, px = t => (t - t0) / (t1 - t0) * 100;
+const tl = document.getElementById("tl");
+tl.innerHTML = T.map((t, i) => `<div class="bt" style="left:${px(t)}%"><i>${t.toFixed(2)} s</i></div>`).join("") +
+  beats.map(b => { const a = at(b.pos), z = at(b.pos + b.len); return `<div class="ev ${b.rest ? "rest" : ""}" style="left:${px(a)}%;width:calc(${px(z) - px(a)}% - 2px)">${b.rest ? "" : `<b>D5 at ${a.toFixed(2)} s</b>`}</div>`; }).join("");
+}
+</script>
+</body>
+</html>
