@@ -121,8 +121,8 @@ def test_merge_keeps_filtered_words_and_fills_gaps() -> None:
     bars 106-109 of Weatherman; the unfiltered pass heard it. The merge
     keeps every filtered word and adds unfiltered words where the filtered
     pass heard nothing within 0.6 s."""
-    vad = [_w(10.0, "do"), _w(10.4, "the"), _w(30.0, "best")]
-    raw = [_w(10.05, "do"), _w(20.0, "I"), _w(20.5, "wanna"), _w(30.1, "vest")]
+    vad = [_w(10.0, "do"), _w(10.4, "the"), _w(16.0, "best")]
+    raw = [_w(10.05, "do"), _w(13.0, "I"), _w(13.5, "wanna"), _w(16.1, "vest")]
     out = ly.merge_words(vad, raw)
     assert [w["word"] for w in out] == ["do", "the", "I", "wanna", "best"]
 
@@ -130,7 +130,7 @@ def test_merge_keeps_filtered_words_and_fills_gaps() -> None:
 def test_merge_drops_unsure_gap_words() -> None:
     """Unfiltered words below 50% confidence are guesses in near silence
     ("show ya" at 0.1-0.2 on Weatherman's outro) and are left out."""
-    out = ly.merge_words([_w(10.0, "do")], [_w(20.0, "show", 0.1), _w(21.0, "oh", 0.9)])
+    out = ly.merge_words([_w(10.0, "do")], [_w(14.0, "show", 0.1), _w(15.0, "oh", 0.9)])
     assert [w["word"] for w in out] == ["do", "oh"]
 
 
@@ -139,3 +139,34 @@ def test_merge_drops_repeated_words() -> None:
     twice at 107.5 s); a repeat within 0.1 s is dropped."""
     out = ly.merge_words([], [_w(5.0, "oh,"), _w(5.05, "oh,"), _w(5.6, "oh")])
     assert [round(w["start"], 2) for w in out] == [5.0, 5.6]
+
+
+def test_words_with_the_same_start_still_make_valid_notes() -> None:
+    """Whisper can give two words the same start (9 of 22 songs crashed on
+    a zero-length note). Syllable starts are kept strictly increasing, so
+    every vocal note has a length and no syllable is lost."""
+    words = [{"start": 5.0, "end": 5.0, "word": "a"},
+             {"start": 5.0, "end": 5.4, "word": "day"},
+             {"start": 5.0, "end": 5.2, "word": "in"}]
+    sylls = ly.syllable_times(words)
+    starts = [s.start for s in sylls]
+    assert all(b > a for a, b in itertools.pairwise(starts))
+    notes = ly.vocal_notes(sylls, _sung((4.9, 5.6, 62)))
+    assert len(notes) == 3
+    assert all(n.end > n.start for n in notes)
+
+
+def test_merge_drops_a_lone_invented_word() -> None:
+    """Whisper invents a lone word in a quiet intro ("you." at 1.8 s, then
+    nothing for 28 s, on 4 of 22 songs); it would push every syllable one
+    note early. A word with no other word within 8 s on either side is
+    dropped."""
+    vad = [_w(1.8, "you."), _w(29.5, "Is"), _w(29.9, "hidden"), _w(30.2, "underground")]
+    out = ly.merge_words(vad, [])
+    assert [w["word"] for w in out] == ["Is", "hidden", "underground"]
+
+
+def test_merge_keeps_a_short_line_with_neighbors() -> None:
+    """Two words a few seconds apart are not lone: both stay."""
+    out = ly.merge_words([_w(10.0, "Hey"), _w(15.0, "you")], [])
+    assert [w["word"] for w in out] == ["Hey", "you"]
