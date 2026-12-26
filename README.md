@@ -51,6 +51,33 @@ the text goes into the tab's lyrics block. Whisper's words are saved as
 `<song>.words.json` for checking. `--no-lyrics` keeps the Basic Pitch vocal notes.
 The lyrics belong to their writers, like the music.
 
+### Set up Whisper (for lyrics)
+
+Lyrics are optional. With no Whisper venv, a run logs
+`vocals: no Whisper venv at ...; lyrics skipped` and still writes the tab and stems.
+To get lyrics without xil-pipeline, build a small venv for Whisper next to midiCVT's
+own (Whisper needs its own venv: its packages clash with midiCVT's):
+
+```bash
+cd /path/to/midiCVT
+uv sync                                                  # midiCVT first: its venv lends Whisper the CUDA libraries
+uv venv .venv-whisper --python 3.12
+uv pip install --python .venv-whisper/bin/python faster-whisper==1.2.1
+echo "export MIDICVT_WHISPER_PYTHON=$PWD/.venv-whisper/bin/python" >> ~/.bashrc
+source ~/.bashrc
+```
+
+- The first run downloads the `large-v3-turbo` model (about 1.6 GB) into
+  `~/.cache/huggingface`. Later runs reuse it.
+- On an NVIDIA GPU a 3-minute song takes about 20 s. With no GPU it falls back to the
+  CPU, which is much slower but works.
+- If the GPU fails with `libcublas.so.12` not found, run `uv sync` in midiCVT again:
+  the CUDA libraries come from midiCVT's `.venv`.
+- To check it: the run log shows `vocals: ... syllables` instead of `lyrics skipped`,
+  and the tab gets a Vocals track with words under the notes.
+- Whisper mishears some words. Fix them in `out/<song>/<song>.words.json` and run the
+  song again with `--words out/<song>/<song>.words.json`.
+
 ## Develop
 
 ```bash

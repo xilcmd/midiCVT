@@ -17,6 +17,7 @@ test_input/
 
 # Python / tools
 .venv/
+.venv-whisper/
 __pycache__/
 *.egg-info/
 .pytest_cache/
